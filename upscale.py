@@ -33,6 +33,10 @@ def collect(paths):
 def upscale_one(src, dst, model, scale, max_size, quality):
     with Image.open(src) as im:
         w, h = im.size
+        ex = im.convert("RGBA").getextrema()
+    # Fully transparent or single-colour inputs (e.g. an empty <canvas> saved from a web page).
+    if ex[3][1] == 0 or all(lo == hi for lo, hi in ex):
+        raise RuntimeError("input image is blank (fully transparent or one solid colour); re-download the original")
     with tempfile.TemporaryDirectory() as tmp:
         raw = Path(tmp) / "out.png"
         # Both models are native 4x; smaller scales are a Lanczos downscale of the 4x result.
