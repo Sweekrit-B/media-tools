@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media Tools</title>
+<style>
+/* Layout: print-shop workbench. Header slug bar, then a two-column bench:
+   the file tray (with crop-mark drop zone) on the left, job ticket on the right, proofs below. */
+:root {
+  --paper: #eceff2;
+  --sheet: #ffffff;
+  --ink: #14181d;
+  --ink-2: #56606b;
+  --rule: #d3d9df;
+  --magenta: #b3165a;
+  --magenta-wash: #f9e3ec;
+  --on-magenta: #ffffff;
+  --ok: #1d7a4a;
+  --bad: #b42318;
+  --bad-wash: #fdecea;
+  --font-ui: "Inter", "Cantarell", "Ubuntu", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  --r: 6px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #101317; --sheet: #181c21; --ink: #e7eaee; --ink-2: #98a1ab; --rule: #2a3038;
+    --magenta: #f2649f; --magenta-wash: #3a1a28; --on-magenta: #1a0710;
+    --ok: #4cc38a; --bad: #f97066; --bad-wash: #3b1714; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #101317; --sheet: #181c21; --ink: #e7eaee; --ink-2: #98a1ab; --rule: #2a3038;
+  --magenta: #f2649f; --magenta-wash: #3a1a28; --on-magenta: #1a0710;
+  --ok: #4cc38a; --bad: #f97066; --bad-wash: #3b1714; color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 14px/1.45 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--magenta); outline-offset: 2px; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.label {
+  font: 600 11px/1 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2);
+}
+
+/* header */
+header {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 14px max(20px, env(safe-area-inset-left, 0px)) 14px max(20px, env(safe-area-inset-right, 0px));
+  border-bottom: 1px solid var(--rule); background: var(--sheet);
+}
+.wordmark { display: flex; align-items: baseline; gap: 10px; margin-right: auto; }
+.wordmark h1 { margin: 0; font-size: 18px; font-weight: 750; letter-spacing: -.01em; }
+.reg {  /* registration mark */
+  width: 16px; height: 16px; border: 1.5px solid var(--magenta); border-radius: 50%;
+  position: relative; align-self: center;
+}
+.reg::before, .reg::after { content: ""; position: absolute; background: var(--magenta); }
+.reg::before { left: 50%; top: -4px; bottom: -4px; width: 1.5px; transform: translateX(-50%); }
+.reg::after { top: 50%; left: -4px; right: -4px; height: 1.5px; transform: translateY(-50%); }
+.outdir { color: var(--ink-2); font-size: 12px; }
+
+.tabs { display: flex; gap: 2px; padding: 3px; background: var(--paper); border-radius: 8px; border: 1px solid var(--rule); }
+.tabs button {
+  border: 0; background: transparent; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; color: var(--ink-2);
+}
+.tabs button[aria-selected="true"] { background: var(--sheet); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 8px; justify-content: center;
+  border: 1px solid var(--rule); background: var(--sheet); border-radius: var(--r);
+  padding: 7px 12px; cursor: pointer; font-weight: 600;
+}
+.btn:hover { border-color: var(--ink-2); }
+.btn.primary { background: var(--magenta); border-color: var(--magenta); color: var(--on-magenta); padding: 11px 18px; font-size: 15px; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+.icon-btn { border: 0; background: transparent; padding: 4px 6px; border-radius: 4px; cursor: pointer; color: var(--ink-2); line-height: 1; }
+.icon-btn:hover { background: var(--paper); color: var(--ink); }
+.icon-btn:disabled { opacity: .3; cursor: default; background: transparent; }
+
+/* bench */
+main {
+  display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px;
+  padding-block: 20px; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px));
+  max-width: 1280px; margin: 0 auto;
+}
+@media (max-width: 780px) { main { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; padding: 18px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.panel-head h2 { margin: 0; font-size: 15px; }
+
+/* drop zone with crop marks */
+.drop {
+  position: relative; padding: 26px 20px; text-align: center; border-radius: 4px;
+  background: var(--paper); transition: background .15s;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+}
+.drop.over { background: var(--magenta-wash); }
+.crop { position: absolute; width: 14px; height: 14px; border-color: var(--ink-2); border-style: solid; border-width: 0; }
+.crop.tl { top: -1px; left: -1px; border-top-width: 1.5px; border-left-width: 1.5px; }
+.crop.tr { top: -1px; right: -1px; border-top-width: 1.5px; border-right-width: 1.5px; }
+.crop.bl { bottom: -1px; left: -1px; border-bottom-width: 1.5px; border-left-width: 1.5px; }
+.crop.br { bottom: -1px; right: -1px; border-bottom-width: 1.5px; border-right-width: 1.5px; }
+.drop.over .crop { border-color: var(--magenta); }
+.drop strong { font-size: 15px; }
+.drop p { margin: 0; color: var(--ink-2); font-size: 13px; }
+
+.files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.file {
+  display: grid; grid-template-columns: 22px 44px minmax(0, 1fr) auto; gap: 12px; align-items: center;
+  padding: 8px 0; border-top: 1px solid var(--rule);
+}
+.file:first-child { border-top: 0; }
+.file .n { color: var(--ink-2); font-size: 11px; text-align: right; }
+.thumb {
+  width: 44px; height: 44px; border-radius: 4px; background: var(--paper); object-fit: cover;
+  display: grid; place-items: center; font: 700 10px var(--font-mono); color: var(--ink-2); text-transform: uppercase;
+  border: 1px solid var(--rule);
+}
+.file .meta { min-width: 0; }
+.file .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 550; }
+.file .sub { font-size: 12px; color: var(--ink-2); display: flex; gap: 10px; flex-wrap: wrap; }
+.file .sub .warn { color: var(--bad); }
+.file .sub .busy { color: var(--magenta); }
+.file .actions { display: flex; gap: 2px; }
+.slug { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 10px; border-top: 1px dashed var(--rule); }
+
+/* job ticket */
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > span { font-weight: 600; font-size: 13px; }
+.field small { color: var(--ink-2); font-size: 12px; }
+.row { display: flex; gap: 12px; flex-wrap: wrap; }
+.row > .field { flex: 1 1 140px; }
+input[type="text"], input[type="number"], select {
+  width: 100%; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--sheet);
+}
+input:focus, select:focus { border-color: var(--magenta); outline: none; box-shadow: 0 0 0 3px var(--magenta-wash); }
+.seg { display: flex; flex-wrap: wrap; border: 1px solid var(--rule); border-radius: var(--r); overflow: hidden; width: fit-content; max-width: 100%; }
+.seg label { position: relative; }
+.seg input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+.seg span { display: block; padding: 7px 12px; font-weight: 600; font-size: 13px; color: var(--ink-2); border-left: 1px solid var(--rule); }
+.seg label:first-child span { border-left: 0; }
+.seg input:checked + span { background: var(--magenta-wash); color: var(--magenta); }
+.seg input:focus-visible + span { outline: 2px solid var(--magenta); outline-offset: -2px; }
+
+.actions-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 16px; }
+.group { display: flex; flex-direction: column; gap: 4px; }
+.group .label { margin-bottom: 2px; }
+.act { position: relative; }
+.act input { position: absolute; opacity: 0; }
+.act span { display: block; padding: 6px 10px; border-radius: var(--r); cursor: pointer; font-weight: 550; border: 1px solid transparent; }
+.act span:hover { background: var(--paper); }
+.act input:checked + span { border-color: var(--magenta); background: var(--magenta-wash); color: var(--magenta); }
+.act input:focus-visible + span { outline: 2px solid var(--magenta); }
+.hint { margin: 0; color: var(--ink-2); font-size: 13px; }
+.ticket { display: flex; flex-direction: column; gap: 18px; }
+.ticket[hidden] { display: none; }
+.notice { padding: 10px 12px; border-radius: var(--r); background: var(--bad-wash); color: var(--bad); font-size: 13px; }
+.notice.info { background: var(--paper); color: var(--ink-2); }
+.run-bar { display: flex; align-items: center; gap: 12px; margin-top: auto; padding-top: 6px; flex-wrap: wrap; }
+.run-bar .status { color: var(--ink-2); font-size: 13px; }
+.spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } .drop { transition: none; } }
+
+/* proofs */
+.proofs { grid-column: 1 / -1; }
+.proof-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; }
+.proof { border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+.proof .pic { aspect-ratio: 4 / 3; background: var(--paper); display: grid; place-items: center; font: 700 13px var(--font-mono); color: var(--ink-2); text-transform: uppercase; }
+.proof .pic img { width: 100%; height: 100%; object-fit: contain; }
+.proof .info { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.proof .name { font-size: 13px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.proof .info .row { justify-content: space-between; align-items: center; gap: 8px; }
+.proof .size { font-size: 12px; color: var(--ink-2); }
+.empty { color: var(--ink-2); font-size: 13px; margin: 0; }
+details.log summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+details.log pre {
+  margin: 8px 0 0; padding: 10px 12px; background: var(--paper); border-radius: var(--r);
+  font: 12px/1.5 var(--font-mono); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto;
+}
+.result-line { font-weight: 600; }
+.result-line.ok { color: var(--ok); }
+.result-line.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <div class="wordmark"><span class="reg" aria-hidden="true"></span><h1>Media Tools</h1></div>
+  <div class="tabs" role="tablist" aria-label="Tool">
+    <button role="tab" id="tab-upscale" data-tool="upscale" aria-selected="true">Upscale</button>
+    <button role="tab" id="tab-convert" data-tool="convert" aria-selected="false">Convert</button>
+    <button role="tab" id="tab-pdf" data-tool="pdf" aria-selected="false">PDF</button>
+  </div>
+  <button class="btn" id="open-out" title="Open the folder results are saved to">Open output folder</button>
+</header>
+
+<main>
+  <section class="panel" aria-labelledby="tray-h">
+    <div class="panel-head">
+      <h2 id="tray-h">Files</h2>
+      <button class="btn" id="clear" hidden>Clear all</button>
+    </div>
+    <div class="drop" id="drop">
+      <span class="crop tl"></span><span class="crop tr"></span><span class="crop bl"></span><span class="crop br"></span>
+      <strong>Drop files here</strong>
+      <p id="accepts">PNG, JPG or WebP images</p>
+      <button class="btn" id="browse">Choose files…</button>
+      <input type="file" id="picker" multiple hidden>
+    </div>
+    <ul class="files" id="files"></ul>
+    <div class="slug" id="slug" hidden>
+      <span class="label" id="slug-count"></span>
+      <span class="label mono" id="slug-size"></span>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="ticket-h">
+    <div class="panel-head"><h2 id="ticket-h">Job</h2><span class="label" id="ticket-tool">Upscale</span></div>
+
+    <!-- Upscale -->
+    <div data-for="upscale" class="ticket">
+      <div class="field"><span>Model</span>
+        <div class="seg">
+          <label><input type="radio" name="up-model" id="up-model-photo" value="photo" checked><span>Photo</span></label>
+          <label><input type="radio" name="up-model" id="up-model-anime" value="anime"><span>Art &amp; anime</span></label>
+        </div>
+        <small>Art &amp; anime keeps drawn lines and text crisp.</small>
+      </div>
+      <div class="field"><span>Scale</span>
+        <div class="seg">
+          <label><input type="radio" name="up-scale" id="up-scale-2" value="2"><span>2×</span></label>
+          <label><input type="radio" name="up-scale" id="up-scale-3" value="3"><span>3×</span></label>
+          <label><input type="radio" name="up-scale" id="up-scale-4" value="4" checked><span>4×</span></label>
+        </div>
+      </div>
+      <div class="row">
+        <label class="field"><span>Save as</span>
+          <select id="up-format"><option value="">Same as original</option><option value="png">PNG</option><option value="jpg">JPG</option><option value="webp">WebP</option></select>
+        </label>
+        <label class="field"><span>Longest edge limit</span>
+          <input type="number" id="up-max" min="64" max="20000" step="1" placeholder="No limit (px)">
+        </label>
+      </div>
+    </div>
+
+    <!-- Convert -->
+    <div data-for="convert" class="ticket" hidden>
+      <div class="field"><span>Convert to</span>
+        <div class="seg" id="cv-formats">
+          <label><input type="radio" name="cv-format" id="cv-jpg" value="jpg" checked><span>JPG</span></label>
+          <label><input type="radio" name="cv-format" id="cv-png" value="png"><span>PNG</span></label>
+          <label><input type="radio" name="cv-format" id="cv-webp" value="webp"><span>WebP</span></label>
+          <label><input type="radio" name="cv-format" id="cv-heic" value="heic"><span>HEIC</span></label>
+          <label><input type="radio" name="cv-format" id="cv-avif" value="avif"><span>AVIF</span></label>
+          <label><input type="radio" name="cv-format" id="cv-tiff" value="tiff"><span>TIFF</span></label>
+          <label><input type="radio" name="cv-format" id="cv-gif" value="gif"><span>GIF</span></label>
+        </div>
+      </div>
+      <label class="field"><span>Quality <span class="mono" id="cv-q-val">92</span></span>
+        <input type="range" id="cv-quality" min="40" max="100" value="92">
+        <small>Applies to JPG, WebP, HEIC and AVIF. Rotation, colour profile and EXIF are kept.</small>
+      </label>
+    </div>
+
+    <!-- PDF -->
+    <div data-for="pdf" class="ticket" hidden>
+      <div class="actions-grid" role="radiogroup" aria-label="PDF action">
+        <div class="group"><span class="label">Combine</span>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-merge" value="merge" checked><span>Merge</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-split" value="split"><span>Split</span></label>
+        </div>
+        <div class="group"><span class="label">Pages</span>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-pages" value="pages"><span>Extract / reorder</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-delete" value="delete"><span>Delete pages</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-rotate" value="rotate"><span>Rotate</span></label>
+        </div>
+        <div class="group"><span class="label">Convert</span>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-topdf" value="topdf"><span>Slides, docs, images → PDF</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-toimages" value="toimages"><span>PDF → images</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-compress" value="compress"><span>Compress</span></label>
+        </div>
+        <div class="group"><span class="label">Extract</span>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-text" value="text"><span>Text</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-images" value="images"><span>Embedded images</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-ocr" value="ocr"><span>OCR scans</span></label>
+        </div>
+      </div>
+      <p class="hint" id="pdf-hint"></p>
+
+      <div class="pdf-opt field" data-act="split"><span>Start a new part at page</span>
+        <input type="text" id="pdf-at" placeholder="e.g. 4,10 — leave empty for one file per page">
+      </div>
+      <div class="pdf-opt field" data-act="pages delete"><span>Pages</span>
+        <input type="text" id="pdf-spec" placeholder="e.g. 3-5,1">
+        <small id="pdf-spec-hint"></small>
+      </div>
+      <div class="pdf-opt row" data-act="rotate">
+        <div class="field"><span>Turn</span>
+          <div class="seg">
+            <label><input type="radio" name="pdf-deg" id="pdf-deg-90" value="90" checked><span>90° right</span></label>
+            <label><input type="radio" name="pdf-deg" id="pdf-deg-180" value="180"><span>180°</span></label>
+            <label><input type="radio" name="pdf-deg" id="pdf-deg-270" value="-90"><span>90° left</span></label>
+          </div>
+        </div>
+        <label class="field"><span>Pages</span><input type="text" id="pdf-rot-pages" placeholder="All pages"></label>
+      </div>
+      <div class="pdf-opt field" data-act="compress"><span>Image quality</span>
+        <div class="seg">
+          <label><input type="radio" name="pdf-level" id="pdf-lvl-screen" value="screen"><span>Smallest · 72 dpi</span></label>
+          <label><input type="radio" name="pdf-level" id="pdf-lvl-ebook" value="ebook" checked><span>Balanced · 150 dpi</span></label>
+          <label><input type="radio" name="pdf-level" id="pdf-lvl-printer" value="printer"><span>Print · 300 dpi</span></label>
+        </div>
+      </div>
+      <div class="pdf-opt row" data-act="toimages">
+        <label class="field"><span>Resolution (dpi)</span><input type="number" id="pdf-dpi" min="36" max="600" value="150"></label>
+        <label class="field"><span>Format</span><select id="pdf-img-fmt"><option value="png">PNG</option><option value="jpg">JPG</option></select></label>
+        <label class="field"><span>Pages</span><input type="text" id="pdf-img-pages" placeholder="All pages"></label>
+      </div>
+      <div class="pdf-opt field" data-act="ocr"><span>Language</span>
+        <input type="text" id="pdf-lang" value="eng">
+        <small>Tesseract codes, e.g. eng+spa. Needs <span class="mono">sudo apt install ocrmypdf</span>.</small>
+      </div>
+    </div>
+
+    <div class="notice" id="problem" hidden></div>
+    <div class="run-bar">
+      <button class="btn primary" id="run" disabled>Add files to start</button>
+      <span class="status" id="status" role="status"></span>
+    </div>
+  </section>
+
+  <section class="panel proofs" aria-labelledby="proofs-h">
+    <div class="panel-head">
+      <h2 id="proofs-h">Results</h2>
+      <span class="label mono" id="outdir"></span>
+    </div>
+    <p class="result-line" id="result-line" hidden></p>
+    <div class="proof-list" id="proofs"></div>
+    <p class="empty" id="proofs-empty">Finished files show up here and are saved to <span class="mono">~/Downloads/media-tools</span>.</p>
+    <details class="log" id="log" hidden><summary>Command output</summary><pre id="log-text"></pre></details>
+  </section>
+</main>
+
+<script>
+const TOKEN = "__TOKEN__";
+const $ = (s) => document.querySelector(s);
+const IMG_VIEW = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"];
+const ACCEPT = {
+  upscale: ["png", "jpg", "jpeg", "webp"],
+  convert: ["png", "jpg", "jpeg", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp", "gif"],
+  pdf: {
+    merge: ["pdf", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "pptx", "ppt", "odp", "key", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "txt"],
+    topdf: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "pptx", "ppt", "odp", "key", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "txt"],
+  },
+};
+const PDF_HINTS = {
+  merge: "Combines everything in the list, top to bottom, into one PDF. Images and slides are converted on the way.",
+  split: "Cuts each PDF into parts. Page numbers mark where each new part starts.",
+  pages: "Keeps only the pages you list, in that order. Use it to pull out a section or reorder pages.",
+  delete: "Removes the pages you list and keeps the rest.",
+  rotate: "Turns pages clockwise or counter-clockwise.",
+  topdf: "Makes one PDF per file from slides (.pptx, .odp), documents (.docx) or images.",
+  toimages: "Renders each page as an image, saved in a folder per PDF.",
+  compress: "Shrinks file size by resampling images. Text stays sharp.",
+  text: "Saves all text to a .txt file, one form-feed between pages.",
+  images: "Saves every picture embedded in the PDF at its original quality.",
+  ocr: "Adds a searchable text layer to scanned pages.",
+};
+const VERB = { upscale: "Upscale", convert: "Convert", merge: "Merge", split: "Split", pages: "Extract pages from",
+  delete: "Delete pages from", rotate: "Rotate", topdf: "Make PDFs from", toimages: "Render", compress: "Compress",
+  text: "Extract text from", images: "Extract images from", ocr: "OCR" };
+
+const state = { tool: "upscale", files: [], busy: false };
+let seq = 0;
+
+function api(path, opts = {}) {
+  return fetch(path, { ...opts, headers: { "X-Token": TOKEN, ...(opts.headers || {}) } });
+}
+const ext = (name) => (name.includes(".") ? name.split(".").pop().toLowerCase() : "");
+const radio = (name) => (document.querySelector(`input[name="${name}"]:checked`) || {}).value;
+const pdfAction = () => radio("pdf-act");
+function fmtSize(b) {
+  if (b < 1024) return `${b} B`;
+  if (b < 1048576) return `${(b / 1024).toFixed(0)} KB`;
+  return `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
+}
+function accepted() {
+  if (state.tool !== "pdf") return ACCEPT[state.tool];
+  return ACCEPT.pdf[pdfAction()] || ["pdf"];
+}
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v; else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) n.append(k);
+  return n;
+}
+
+/* ---- files ---- */
+function addFiles(list) {
+  for (const file of list) {
+    const f = { key: ++seq, name: file.name, size: file.size, ext: ext(file.name), status: "uploading", id: null, thumb: null, dims: null };
+    if (IMG_VIEW.includes(f.ext)) {
+      f.thumb = URL.createObjectURL(file);
+      const probe = new Image();
+      probe.onload = () => { f.dims = `${probe.naturalWidth}×${probe.naturalHeight}`; render(); };
+      probe.src = f.thumb;
+    }
+    state.files.push(f);
+    api(`/upload?name=${encodeURIComponent(file.name)}`, { method: "PUT", body: file })
+      .then((r) => r.json().then((j) => (r.ok ? j : Promise.reject(j.error))))
+      .then((j) => { f.id = j.id; f.status = "ready"; })
+      .catch((e) => { f.status = "failed"; f.error = typeof e === "string" ? e : "Upload failed"; })
+      .finally(render);
+  }
+  render();
+}
+function move(i, d) {
+  const j = i + d;
+  [state.files[i], state.files[j]] = [state.files[j], state.files[i]];
+  render();
+}
+function removeFile(i) {
+  const [f] = state.files.splice(i, 1);
+  if (f.thumb) URL.revokeObjectURL(f.thumb);
+  render();
+}
+
+/* ---- render ---- */
+function render() {
+  const ok = accepted();
+  const list = $("#files");
+  list.replaceChildren(...state.files.map((f, i) => {
+    const bad = !ok.includes(f.ext);
+    const thumb = f.thumb ? el("img", { class: "thumb", src: f.thumb, alt: "" }) : el("span", { class: "thumb" }, f.ext || "?");
+    const sub = el("span", { class: "sub" },
+      el("span", { class: "mono" }, fmtSize(f.size)),
+      f.dims ? el("span", { class: "mono" }, f.dims) : null,
+      f.status === "uploading" ? el("span", { class: "busy" }, "Loading…") : null,
+      f.status === "failed" ? el("span", { class: "warn" }, f.error) : null,
+      bad && f.status !== "failed" ? el("span", { class: "warn" }, `Not used by this tool`) : null);
+    return el("li", { class: "file" },
+      el("span", { class: "n mono" }, String(i + 1).padStart(2, "0")),
+      thumb,
+      el("span", { class: "meta" }, el("div", { class: "name", title: f.name }, f.name), sub),
+      el("span", { class: "actions" },
+        el("button", { class: "icon-btn", title: "Move up", "aria-label": `Move ${f.name} up`, onclick: () => move(i, -1), ...(i === 0 ? { disabled: "" } : {}) }, "↑"),
+        el("button", { class: "icon-btn", title: "Move down", "aria-label": `Move ${f.name} down`, onclick: () => move(i, 1), ...(i === state.files.length - 1 ? { disabled: "" } : {}) }, "↓"),
+        el("button", { class: "icon-btn", title: "Remove", "aria-label": `Remove ${f.name}`, onclick: () => removeFile(i) }, "✕")));
+  }));
+  const n = state.files.length;
+  $("#slug").hidden = $("#clear").hidden = n === 0;
+  $("#slug-count").textContent = `${n} file${n === 1 ? "" : "s"} on the bench`;
+  $("#slug-size").textContent = fmtSize(state.files.reduce((s, f) => s + f.size, 0));
+  $("#accepts").textContent = acceptText(ok);
+  $("#picker").accept = ok.map((e) => "." + e).join(",");
+
+  // tool panels
+  for (const t of document.querySelectorAll(".tabs button")) t.setAttribute("aria-selected", String(t.dataset.tool === state.tool));
+  for (const p of document.querySelectorAll(".ticket")) p.hidden = p.dataset.for !== state.tool;
+  $("#ticket-tool").textContent = { upscale: "Upscale", convert: "Convert", pdf: "PDF" }[state.tool];
+  const act = pdfAction();
+  for (const o of document.querySelectorAll(".pdf-opt")) o.hidden = !o.dataset.act.split(" ").includes(act);
+  $("#pdf-hint").textContent = PDF_HINTS[act];
+  $("#pdf-spec-hint").textContent = act === "delete" ? "These pages are removed." : "Listed order is kept, so 3-5,1 puts page 1 last. 10-1 reverses.";
+
+  // run button
+  const usable = state.files.filter((f) => ok.includes(f.ext));
+  const loading = state.files.some((f) => f.status === "uploading");
+  let problem = "";
+  if (n && !usable.length) problem = `None of these files work here. ${acceptText(ok)}.`;
+  else if (usable.length !== state.files.filter((f) => f.status !== "failed").length) problem = "Files marked “Not used by this tool” are skipped.";
+  if (state.tool === "pdf" && ["pages", "delete"].includes(act) && !$("#pdf-spec").value.trim()) problem ||= "Enter the pages to keep or delete.";
+  const blocking = !usable.length || (state.tool === "pdf" && ["pages", "delete"].includes(act) && !$("#pdf-spec").value.trim());
+  $("#problem").hidden = !problem;
+  $("#problem").textContent = problem;
+  $("#problem").classList.toggle("info", !blocking);
+  const runBtn = $("#run");
+  runBtn.disabled = state.busy || loading || blocking;
+  const verb = VERB[state.tool === "pdf" ? act : state.tool];
+  const count = usable.length;
+  runBtn.textContent = !n ? "Add files to start" : state.busy ? "Working…" : `${verb} ${count} file${count === 1 ? "" : "s"}`;
+  if (state.tool === "pdf" && act === "merge" && count) runBtn.textContent = `Merge ${count} file${count === 1 ? "" : "s"} into one PDF`;
+}
+function acceptText(list) {
+  const names = [...new Set(list.map((e) => ({ jpeg: "jpg", tif: "tiff", heif: "heic" }[e] || e).toUpperCase()))];
+  return names.length > 6 ? `Accepts ${names.slice(0, 6).join(", ")} and more` : `Accepts ${names.join(", ")}`;
+}
+
+/* ---- run ---- */
+function options() {
+  if (state.tool === "upscale") return { model: radio("up-model"), scale: radio("up-scale"), format: $("#up-format").value, maxSize: $("#up-max").value };
+  if (state.tool === "convert") return { format: radio("cv-format"), quality: $("#cv-quality").value };
+  const act = pdfAction();
+  return {
+    at: $("#pdf-at").value, pages: act === "rotate" ? $("#pdf-rot-pages").value : act === "toimages" ? $("#pdf-img-pages").value : $("#pdf-spec").value,
+    degrees: radio("pdf-deg"), level: radio("pdf-level"), dpi: $("#pdf-dpi").value, format: $("#pdf-img-fmt").value, lang: $("#pdf-lang").value,
+  };
+}
+async function run() {
+  const ok = accepted();
+  const ids = state.files.filter((f) => f.status === "ready" && ok.includes(f.ext)).map((f) => f.id);
+  state.busy = true;
+  $("#status").replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }));
+  $("#status").append(" Running — large images can take a minute");
+  render();
+  try {
+    const r = await api("/run", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tool: state.tool, action: pdfAction(), files: ids, options: options() }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "The job could not start.");
+    showResults(j);
+    $("#status").textContent = "";
+  } catch (e) {
+    $("#status").textContent = "";
+    showResults({ ok: false, outputs: [], log: [e.message] });
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+function showResults(j) {
+  const line = $("#result-line");
+  line.hidden = false;
+  const n = j.outputs.length;
+  line.className = `result-line ${j.ok ? "ok" : "bad"}`;
+  line.textContent = j.ok ? `Done. ${n} file${n === 1 ? "" : "s"} saved.` : n ? `Finished with problems. ${n} file${n === 1 ? "" : "s"} saved; see command output.` : (j.log.at(-1) || "Nothing was produced.");
+  if (j.outDir) $("#outdir").textContent = j.outDir.replace(/^\/home\/[^/]+/, "~");
+  const cards = j.outputs.map((o) => {
+    const e = ext(o.name);
+    const pic = IMG_VIEW.includes(e)
+      ? el("div", { class: "pic" }, el("img", { src: `/file/${o.id}?t=${TOKEN}`, alt: o.name, loading: "lazy" }))
+      : el("div", { class: "pic" }, e || "file");
+    return el("div", { class: "proof" }, pic,
+      el("div", { class: "info" },
+        el("div", { class: "name", title: o.folder ? `${o.folder}/${o.name}` : o.name }, o.folder ? `${o.folder}/${o.name}` : o.name),
+        el("div", { class: "row" }, el("span", { class: "size mono" }, fmtSize(o.size)),
+          el("button", { class: "btn", onclick: () => reveal(o.id) }, "Show in Files"))));
+  });
+  $("#proofs").prepend(...cards);
+  $("#proofs-empty").hidden = $("#proofs").children.length > 0;
+  $("#log").hidden = !j.log.length;
+  $("#log-text").textContent = j.log.join("\n");
+  if (!j.ok) $("#log").open = true;
+}
+function reveal(id) { api("/reveal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }); }
+
+/* ---- wiring ---- */
+for (const t of document.querySelectorAll(".tabs button")) t.addEventListener("click", () => { state.tool = t.dataset.tool; render(); });
+document.addEventListener("change", render);
+document.addEventListener("input", (e) => { if (e.target.id === "cv-quality") $("#cv-q-val").textContent = e.target.value; if (e.target.type === "text") render(); });
+$("#browse").addEventListener("click", () => $("#picker").click());
+$("#picker").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+$("#clear").addEventListener("click", () => { state.files.forEach((f) => f.thumb && URL.revokeObjectURL(f.thumb)); state.files = []; render(); });
+$("#run").addEventListener("click", run);
+$("#open-out").addEventListener("click", () => reveal(""));
+const drop = $("#drop");
+for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); });
+for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === "drop" || !e.relatedTarget) drop.classList.remove("over"); });
+document.addEventListener("drop", (e) => { if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); });
+setInterval(() => api("/ping").catch(() => {}), 10000);
+api("/ping");
+render();
+</script>
+</body>
+</html>
