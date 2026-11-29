@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,18 +29,25 @@ TOKEN = secrets.token_urlsafe(24)
 WORK = Path(tempfile.mkdtemp(prefix="media-tools-"))
 UV = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
 IDLE_EXIT = 45  # seconds without a ping from the window before the server quits
-MAX_UPLOAD = 2 * 1024**3
+MAX_UPLOAD = 50 * 1024**3  # long screen and lecture recordings run past 2 GB; uploads stream to disk
 
 uploads = {}   # id -> Path of uploaded file
 outputs = {}   # id -> Path of a result in OUT
 jobs = {}      # id -> live state of a running job, polled by the page
+preloaded = [] # (id, Path) of files passed on the command line
 last_ping = time.monotonic()
 
 PAGES_RE = re.compile(r"^[0-9][0-9,\- ]*$")
 PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\] ")
 LANG_RE = re.compile(r"^[a-z_]{3,8}(\+[a-z_]{3,8})*$")
+PCT_RE = re.compile(r"^(\d{1,3})% ")  # within-file progress from vidtool / transcribe
+SIZE_RE = re.compile(r"^(phone|iphone|tablet|1080p|1440p|4k|ultrawide|\d{2,5}x\d{2,5})$")
+COLOUR_RE = re.compile(r"^(#[0-9a-fA-F]{6}|[a-z]{3,20})$")
+CODE_RE = re.compile(r"^[a-z]{2,3}$")
 PDF_ACTIONS = {"merge", "split", "compress", "topdf", "toimages", "pages", "delete",
-               "rotate", "text", "images", "ocr"}
+               "rotate", "text", "images", "ocr", "number", "watermark", "lock", "unlock"}
+PY = [sys.executable]  # system Python with Pillow: upscale, fit, vidtool
+UVS = [UV, "run", "--quiet", "--script"]  # uv scripts bring their own dependencies
 SINGLE_INPUT = {"split", "pages", "delete", "rotate"}
 
 
@@ -63,6 +71,20 @@ def pages_spec(value, required):
     return value
 
 
+def as_float(value, lo, hi, default):
+    try:
+        return min(hi, max(lo, float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def short_text(value, limit, what):
+    value = (value or "").strip()
+    if not value or len(value) > limit or any(ord(c) < 32 for c in value):
+        raise ValueError(f"{what} must be 1-{limit} characters on one line.")
+    return value
+
+
 def build_commands(tool, action, files, o):
     """Turn a GUI request into argv lists. Every value is whitelisted or range-checked."""
     files = [str(f) for f in files]
@@ -77,11 +99,49 @@ def build_commands(tool, action, files, o):
         return [cmd]
     if tool == "convert":
         fmt = pick(o.get("format"), {"jpg", "png", "webp", "heic", "avif", "tiff", "bmp", "gif"}, "jpg")
-        return [[UV, "run", "--quiet", "--script", str(ROOT / "convert/imgconvert.py"), *files,
-                 "-f", fmt, "-q", str(as_int(o.get("quality"), 1, 100, 92))]]
+        return [[*UVS, str(ROOT / "convert/imgconvert.py"), *files, "-f", fmt,
+                 "-q", str(as_int(o.get("quality"), 1, 100, 92)), *(["--strip"] if o.get("strip") else [])]]
+    if tool == "fit":
+        size = str(o.get("size") or "phone").lower()
+        if not SIZE_RE.match(size):
+            raise ValueError("Size must be a preset or WIDTHxHEIGHT, like 1080x2400.")
+        return [[*PY, str(ROOT / "fit/fit.py"), *files, "--size", size,
+                 "--mode", pick(o.get("mode"), {"cover", "blur"}, "cover"),
+                 "--align", pick(o.get("align"), {"center", "top", "bottom", "left", "right"}, "center"),
+                 "-m", pick(o.get("model"), {"photo", "anime"}, "photo")]]
+    if tool == "cutout":
+        cmd = [*UVS, str(ROOT / "cutout/cutout.py"), *files, "-m", pick(o.get("model"), {"general", "person", "anime"}, "general")]
+        bg = (o.get("bg") or "").strip()
+        if bg:
+            if not COLOUR_RE.match(bg):
+                raise ValueError("Background must be a colour name like white or a hex code like #1e90ff.")
+            cmd += ["--bg", bg]
+        return [cmd]
+    if tool == "video":
+        act = pick(action, {"shrink", "gif"}, "shrink")
+        cmd = [*PY, str(ROOT / "video/vidtool.py"), act]
+        if o.get("start"):
+            cmd += ["--start", f"{as_float(o['start'], 0, 86400, 0):g}"]
+        if o.get("duration"):
+            cmd += ["--duration", f"{as_float(o['duration'], 0.1, 86400, 10):g}"]
+        if act == "shrink":
+            cmd += ["--target-mb", f"{as_float(o.get('targetMb'), 0.5, 4000, 10):g}"]
+        else:
+            cmd += ["--width", str(as_int(o.get("width"), 16, 1920, 480)), "--fps", str(as_int(o.get("fps"), 1, 50, 12))]
+        return [cmd + ["--", *files]]
+    if tool == "transcribe":
+        cmd = [*UVS, str(ROOT / "transcribe/transcribe.py"), *files]
+        if o.get("model") in {"small", "medium", "large-v3-turbo"}:
+            cmd += ["-m", o["model"]]
+        lang = (o.get("lang") or "").strip().lower()
+        if lang:
+            if not CODE_RE.match(lang):
+                raise ValueError("Language must be a 2-letter code like en or es, or empty to detect.")
+            cmd += ["--lang", lang]
+        return [cmd]
     if tool != "pdf" or action not in PDF_ACTIONS:
         raise ValueError("Unknown tool.")
-    base = [UV, "run", "--quiet", "--script", str(ROOT / "pdf/pdftool.py"), action]
+    base = [*UVS, str(ROOT / "pdf/pdftool.py"), action]
     extra = []
     if action == "split":
         at = pages_spec(o.get("at"), required=False)
@@ -104,6 +164,16 @@ def build_commands(tool, action, files, o):
         if not LANG_RE.match(lang):
             raise ValueError("Language must be a tesseract code such as eng or eng+spa.")
         extra = ["-l", lang]
+    elif action == "number":
+        label = short_text(o.get("label") or "{n}", 60, "Label")
+        extra = ["--start", str(as_int(o.get("start"), -9999, 99999, 1)), "--label", label,
+                 "--pos", pick(o.get("pos"), {"bottom-center", "bottom-right"}, "bottom-center")]
+    elif action == "watermark":
+        text = short_text(o.get("text"), 40, "Watermark text")
+        # "--" so text such as "-DRAFT-" is not read as an option.
+        return [base + ["--opacity", f"{as_float(o.get('opacity'), 0.05, 1, 0.15):g}", "--", *files, text]]
+    elif action in {"lock", "unlock"}:
+        extra = ["--password", short_text(o.get("password"), 128, "Password")]
     if action in SINGLE_INPUT:
         return [base + [f] + extra for f in files]
     return [base + files + extra]
@@ -117,11 +187,15 @@ def unique(path):
     return path
 
 
+procs = {}     # job id -> running Popen, so /cancel can stop it
+
+
 def new_job():
-    return {"progress": 0.0, "label": "", "log": [], "outputs": [], "ok": None, "finished": False, "outDir": str(OUT)}
+    return {"progress": 0.0, "label": "", "log": [], "outputs": [], "ok": None, "finished": False,
+            "cancelled": False, "outDir": str(OUT)}
 
 
-def run_job(state, tool, action, ids, opts):
+def run_job(jid, state, tool, action, ids, opts):
     """Run in a background thread, updating `state` as each file finishes so the page can poll it."""
     job = WORK / f"job-{uuid.uuid4().hex[:8]}"
     job.mkdir()
@@ -137,21 +211,37 @@ def run_job(state, tool, action, ids, opts):
         ok = True
         cmds = build_commands(tool, action, files, opts)
         for ci, cmd in enumerate(cmds):
+            if state["cancelled"]:
+                break
+            # Own process group, so cancelling also stops uv's children, worker pools and ffmpeg.
             p = subprocess.Popen(cmd, cwd=job, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                 env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                                 env={**os.environ, "PYTHONUNBUFFERED": "1"}, start_new_session=True)
+            procs[jid] = p
+            k = n = 0
             for line in p.stdout:
                 # Strip the temp job folder so the user sees plain file names.
                 line = line.rstrip().replace(str(job) + "/", "")
                 if not line:
                     continue
+                pct = PCT_RE.match(line)
+                if pct and n:  # "37% clip.mp4": how far into the file after the k finished ones
+                    state["progress"] = max(state["progress"], (ci + (k + int(pct[1]) / 100) / n) / len(cmds))
+                    continue
                 state["log"].append(line)
                 m = PROGRESS_RE.match(line)  # the CLIs print "[done/total] ..." as each file finishes
                 if m:
                     k, n = int(m[1]), int(m[2])
-                    state["progress"] = (ci + k / n) / len(cmds)
-                    state["label"] = f"{k} of {n} files" if len(cmds) == 1 else f"File {ci + 1} of {len(cmds)}"
+                    state["progress"] = max(state["progress"], (ci + k / n) / len(cmds))
+                    if k:
+                        state["label"] = f"{k} of {n} files" if len(cmds) == 1 else f"File {ci + 1} of {len(cmds)}"
             ok &= p.wait() == 0
+            procs.pop(jid, None)
             state["progress"] = (ci + 1) / len(cmds)
+        if state["cancelled"]:
+            # Files still being written may be cut off, so nothing from a cancelled job is kept.
+            state["log"].append("Cancelled. Nothing was saved.")
+            state["ok"] = False
+            return
         OUT.mkdir(parents=True, exist_ok=True)
         for p in sorted(set(job.iterdir()) - set(files)):
             dst = unique(OUT / p.name)
@@ -212,6 +302,13 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/ping":
             last_ping = time.monotonic()
             return self.send(200, {"ok": True})
+        if url.path == "/preloaded":
+            return self.send(200, [{"id": i, "name": f.name, "size": f.stat().st_size} for i, f in preloaded])
+        if url.path.startswith("/input/"):
+            f = uploads.get(url.path[7:])
+            if not f or f.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+                return self.send(404, {"error": "not found"})
+            return self.send(200, f.read_bytes(), "image/" + {".jpg": "jpeg"}.get(f.suffix.lower(), f.suffix.lower()[1:]))
         if url.path.startswith("/job/"):
             state = jobs.get(url.path[5:])
             if not state:
@@ -238,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, {"error": "not found"})
         size = int(self.headers.get("Content-Length") or 0)
         if not 0 < size <= MAX_UPLOAD:
-            return self.send(413, {"error": "File is empty or larger than 2 GB."})
+            return self.send(413, {"error": "File is empty or larger than 50 GB."})
         name = Path(unquote(parse_qs(url.query).get("name", ["file"])[0])).name[:200]
         if name in {"", ".", ".."}:
             name = "file"
@@ -272,8 +369,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": str(e)})
             jid = uuid.uuid4().hex
             jobs[jid] = new_job()
-            threading.Thread(target=run_job, args=(jobs[jid], tool, action, ids, opts), daemon=True).start()
+            threading.Thread(target=run_job, args=(jid, jobs[jid], tool, action, ids, opts), daemon=True).start()
             return self.send(200, {"job": jid})
+        if path == "/cancel":
+            state, p = jobs.get(body.get("job", "")), procs.get(body.get("job", ""))
+            if state and not state["finished"]:
+                state["cancelled"] = True
+                if p and p.poll() is None:
+                    try:
+                        os.killpg(p.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+            return self.send(200, {"ok": True})
         if path == "/reveal":
             f = outputs.get(body.get("id", ""))
             target = f if f and f.exists() else OUT
@@ -330,7 +437,24 @@ def watchdog(server):
             return
 
 
+def preload(paths):
+    """Register files given on the command line (Open in Media Tools) as if they were uploaded."""
+    for arg in paths:
+        f = Path(arg)
+        if f.is_file():
+            uid = uuid.uuid4().hex
+            d = WORK / "uploads" / uid
+            d.mkdir(parents=True)
+            try:
+                os.link(f, d / f.name)
+            except OSError:
+                shutil.copy2(f, d / f.name)
+            uploads[uid] = d / f.name
+            preloaded.append((uid, uploads[uid]))
+
+
 def main():
+    preload(a for a in sys.argv[1:] if a != "--no-window")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"Media Tools running at {url}", flush=True)

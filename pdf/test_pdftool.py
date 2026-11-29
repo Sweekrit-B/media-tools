@@ -97,4 +97,23 @@ with tempfile.TemporaryDirectory() as d:
         pt.main(["topdf", str(txt), "-o", str(d / "notes.pdf"), "-y"])
         assert "hello from libreoffice" in texts(d / "notes.pdf")[0]
 
+    # page numbers, watermark, password lock / unlock
+    pt.main(["number", str(a), "--label", "Page {n} of {total}"])
+    assert texts(d / "a_numbered.pdf")[2].endswith("Page 3 of 5")
+    try:
+        pt.main(["number", str(a), "--label", "{x}"])
+        raise AssertionError("accepted a bad label")
+    except SystemExit:
+        pass
+    pt.main(["watermark", str(a), "DRAFT"])
+    assert all("DRAFT" in t for t in texts(d / "a_watermarked.pdf"))
+    pt.main(["lock", str(a), "--password", "hunter2"])
+    with pymupdf.open(d / "a_locked.pdf") as locked:
+        assert locked.needs_pass and not locked.authenticate("wrong") and locked.authenticate("hunter2")
+    assert pt.main(["unlock", str(d / "a_locked.pdf"), "--password", "wrong"]) == 1
+    assert not (d / "a_locked_unlocked.pdf").exists()
+    pt.main(["unlock", str(d / "a_locked.pdf"), "--password", "hunter2"])
+    with pymupdf.open(d / "a_locked_unlocked.pdf") as opened:
+        assert not opened.needs_pass and opened.page_count == 5
+
 print("all pdftool tests passed")

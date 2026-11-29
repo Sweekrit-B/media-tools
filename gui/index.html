@@ -38,6 +38,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }  /* .row and .field set display, which would otherwise beat hidden */
 html, body { height: 100%; }
 body {
   margin: 0; background: var(--paper); color: var(--ink);
@@ -68,7 +69,7 @@ header {
 .reg::after { top: 50%; left: -4px; right: -4px; height: 1.5px; transform: translateY(-50%); }
 .outdir { color: var(--ink-2); font-size: 12px; }
 
-.tabs { display: flex; gap: 2px; padding: 3px; background: var(--paper); border-radius: 8px; border: 1px solid var(--rule); }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; background: var(--paper); border-radius: 8px; border: 1px solid var(--rule); }
 .tabs button {
   border: 0; background: transparent; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; color: var(--ink-2);
 }
@@ -165,6 +166,10 @@ input:focus, select:focus { border-color: var(--magenta); outline: none; box-sha
 .ticket { display: flex; flex-direction: column; gap: 18px; }
 .ticket[hidden] { display: none; }
 .notice { padding: 10px 12px; border-radius: var(--r); background: var(--bad-wash); color: var(--bad); font-size: 13px; }
+.check { display: flex; gap: 8px; align-items: center; font-weight: 550; cursor: pointer; }
+.check input { width: 16px; height: 16px; accent-color: var(--magenta); }
+input[type="color"] { width: 64px; height: 34px; padding: 2px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--sheet); }
+input[type="password"] { width: 100%; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--sheet); }
 .notice.info { background: var(--paper); color: var(--ink-2); }
 .run-bar { display: flex; align-items: center; gap: 12px; margin-top: auto; padding-top: 6px; flex-wrap: wrap; }
 .progress { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -207,6 +212,10 @@ details.log pre {
     <button role="tab" id="tab-upscale" data-tool="upscale" aria-selected="true">Upscale</button>
     <button role="tab" id="tab-convert" data-tool="convert" aria-selected="false">Convert</button>
     <button role="tab" id="tab-pdf" data-tool="pdf" aria-selected="false">PDF</button>
+    <button role="tab" id="tab-fit" data-tool="fit" aria-selected="false">Wallpaper</button>
+    <button role="tab" id="tab-cutout" data-tool="cutout" aria-selected="false">Cutout</button>
+    <button role="tab" id="tab-video" data-tool="video" aria-selected="false">Video</button>
+    <button role="tab" id="tab-transcribe" data-tool="transcribe" aria-selected="false">Transcribe</button>
   </div>
   <button class="btn" id="open-out" title="Open the folder results are saved to">Open output folder</button>
 </header>
@@ -275,8 +284,9 @@ details.log pre {
       </div>
       <label class="field"><span>Quality <span class="mono" id="cv-q-val">92</span></span>
         <input type="range" id="cv-quality" min="40" max="100" value="92">
-        <small>Applies to JPG, WebP, HEIC and AVIF. Rotation, colour profile and EXIF are kept.</small>
+        <small>Applies to JPG, WebP, HEIC and AVIF. Rotation and colour profile are kept.</small>
       </label>
+      <label class="check"><input type="checkbox" id="cv-strip"><span>Remove location and camera data (EXIF)</span></label>
     </div>
 
     <!-- PDF -->
@@ -300,6 +310,12 @@ details.log pre {
           <label class="act"><input type="radio" name="pdf-act" id="pdf-text" value="text"><span>Text</span></label>
           <label class="act"><input type="radio" name="pdf-act" id="pdf-images" value="images"><span>Embedded images</span></label>
           <label class="act"><input type="radio" name="pdf-act" id="pdf-ocr" value="ocr"><span>OCR scans</span></label>
+        </div>
+        <div class="group"><span class="label">Mark &amp; protect</span>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-number" value="number"><span>Page numbers</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-watermark" value="watermark"><span>Watermark</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-lock" value="lock"><span>Add password</span></label>
+          <label class="act"><input type="radio" name="pdf-act" id="pdf-unlock" value="unlock"><span>Remove password</span></label>
         </div>
       </div>
       <p class="hint" id="pdf-hint"></p>
@@ -333,15 +349,113 @@ details.log pre {
         <label class="field"><span>Format</span><select id="pdf-img-fmt"><option value="png">PNG</option><option value="jpg">JPG</option></select></label>
         <label class="field"><span>Pages</span><input type="text" id="pdf-img-pages" placeholder="All pages"></label>
       </div>
+      <div class="pdf-opt row" data-act="number">
+        <label class="field"><span>Label</span><input type="text" id="pdf-label" value="{n}" maxlength="60">
+          <small>{n} is the page number, {total} the last one, e.g. Page {n} of {total}.</small></label>
+        <label class="field"><span>First number</span><input type="number" id="pdf-start" value="1"></label>
+        <label class="field"><span>Position</span><select id="pdf-pos"><option value="bottom-center">Bottom centre</option><option value="bottom-right">Bottom right</option></select></label>
+      </div>
+      <div class="pdf-opt row" data-act="watermark">
+        <label class="field"><span>Text</span><input type="text" id="pdf-wm-text" placeholder="e.g. DRAFT" maxlength="40"></label>
+        <label class="field"><span>Strength <span class="mono" id="pdf-wm-val">15%</span></span><input type="range" id="pdf-wm-opacity" min="5" max="60" value="15"></label>
+      </div>
+      <div class="pdf-opt field" data-act="lock unlock"><span>Password</span>
+        <input type="password" id="pdf-password" autocomplete="new-password" maxlength="128">
+        <small id="pdf-pw-hint"></small>
+      </div>
       <div class="pdf-opt field" data-act="ocr"><span>Language</span>
         <input type="text" id="pdf-lang" value="eng">
         <small>Tesseract codes, e.g. eng+spa. Needs <span class="mono">sudo apt install ocrmypdf</span>.</small>
       </div>
     </div>
 
+    <!-- Wallpaper -->
+    <div data-for="fit" class="ticket" hidden>
+      <div class="row">
+        <label class="field"><span>Screen</span>
+          <select id="fit-size">
+            <option value="phone">Phone · 1080×2400</option><option value="iphone">iPhone · 1179×2556</option>
+            <option value="tablet">Tablet · 1640×2360</option><option value="1080p">Monitor · 1920×1080</option>
+            <option value="1440p">Monitor · 2560×1440</option><option value="4k">4K · 3840×2160</option>
+            <option value="3456x2160">This laptop · 3456×2160</option><option value="ultrawide">Ultrawide · 3440×1440</option>
+            <option value="custom">Custom…</option>
+          </select></label>
+        <label class="field" id="fit-custom-wrap" hidden><span>Width × height</span><input type="text" id="fit-custom" placeholder="1290x2796"></label>
+      </div>
+      <div class="field"><span>Fit</span>
+        <div class="seg">
+          <label><input type="radio" name="fit-mode" id="fit-cover" value="cover" checked><span>Crop to fill</span></label>
+          <label><input type="radio" name="fit-mode" id="fit-blur" value="blur"><span>Whole image, blurred edges</span></label>
+        </div>
+      </div>
+      <div class="row">
+        <label class="field"><span>Keep when cropping</span>
+          <select id="fit-align"><option value="center">Centre</option><option value="top">Top</option><option value="bottom">Bottom</option><option value="left">Left</option><option value="right">Right</option></select></label>
+        <label class="field"><span>If it must grow</span>
+          <select id="fit-model"><option value="photo">AI upscale · photo</option><option value="anime">AI upscale · art &amp; anime</option></select></label>
+      </div>
+    </div>
+
+    <!-- Cutout -->
+    <div data-for="cutout" class="ticket" hidden>
+      <div class="field"><span>Subject</span>
+        <div class="seg">
+          <label><input type="radio" name="co-model" id="co-general" value="general" checked><span>Anything</span></label>
+          <label><input type="radio" name="co-model" id="co-person" value="person"><span>People</span></label>
+          <label><input type="radio" name="co-model" id="co-anime" value="anime"><span>Drawings</span></label>
+        </div>
+      </div>
+      <div class="field"><span>Background</span>
+        <div class="seg">
+          <label><input type="radio" name="co-bg" id="co-bg-none" value="" checked><span>Transparent</span></label>
+          <label><input type="radio" name="co-bg" id="co-bg-white" value="white"><span>White</span></label>
+          <label><input type="radio" name="co-bg" id="co-bg-custom" value="custom"><span>Colour</span></label>
+        </div>
+        <input type="color" id="co-colour" value="#1e90ff" hidden aria-label="Background colour">
+        <small>Runs on the CPU, about 1–3 s per image. The first run downloads a 170 MB model.</small>
+      </div>
+    </div>
+
+    <!-- Video -->
+    <div data-for="video" class="ticket" hidden>
+      <div class="field"><span>Make</span>
+        <div class="seg">
+          <label><input type="radio" name="vid-act" id="vid-shrink" value="shrink" checked><span>Smaller video</span></label>
+          <label><input type="radio" name="vid-act" id="vid-gif" value="gif"><span>GIF</span></label>
+        </div>
+      </div>
+      <div class="row vid-opt" data-act="shrink">
+        <label class="field"><span>Size limit</span>
+          <select id="vid-target"><option value="10">10 MB · Discord</option><option value="25">25 MB · email</option><option value="50">50 MB</option><option value="100">100 MB</option></select></label>
+      </div>
+      <div class="row vid-opt" data-act="gif" hidden>
+        <label class="field"><span>Width (px)</span><input type="number" id="vid-width" min="16" max="1920" value="480"></label>
+        <label class="field"><span>Frames per second</span><input type="number" id="vid-fps" min="1" max="50" value="12"></label>
+      </div>
+      <div class="row">
+        <label class="field"><span>Start at (s)</span><input type="number" id="vid-start" min="0" step="0.1" placeholder="0"></label>
+        <label class="field"><span>Length (s)</span><input type="number" id="vid-duration" min="0.1" step="0.1" placeholder="Whole video"></label>
+      </div>
+    </div>
+
+    <!-- Transcribe -->
+    <div data-for="transcribe" class="ticket" hidden>
+      <div class="field"><span>Accuracy</span>
+        <div class="seg">
+          <label><input type="radio" name="tr-model" id="tr-best" value="" checked><span>Best</span></label>
+          <label><input type="radio" name="tr-model" id="tr-medium" value="medium"><span>Balanced</span></label>
+          <label><input type="radio" name="tr-model" id="tr-small" value="small"><span>Fast</span></label>
+        </div>
+        <small>Runs on your GPU. Best downloads a 1.6 GB model the first time.</small>
+      </div>
+      <label class="field"><span>Language</span><input type="text" id="tr-lang" placeholder="Detect automatically, or en, es, hi…" maxlength="3"></label>
+      <p class="hint">Saves a .txt transcript and .srt subtitles for each file.</p>
+    </div>
+
     <div class="notice" id="problem" hidden></div>
     <div class="run-bar">
       <button class="btn primary" id="run" disabled>Add files to start</button>
+      <button class="btn" id="cancel" hidden>Cancel</button>
       <div class="progress" id="progress" hidden>
         <div class="track" role="progressbar" id="progress-bar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100"><span id="progress-fill"></span></div>
         <span class="mono" id="progress-label" role="status"></span>
@@ -368,6 +482,10 @@ const IMG_VIEW = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"];
 const ACCEPT = {
   upscale: ["png", "jpg", "jpeg", "webp"],
   convert: ["png", "jpg", "jpeg", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp", "gif"],
+  fit: ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+  cutout: ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+  video: ["mp4", "mov", "mkv", "webm", "avi", "m4v", "gif", "wmv", "flv", "3gp"],
+  transcribe: ["mp3", "wav", "m4a", "flac", "ogg", "opus", "aac", "wma", "mp4", "mov", "mkv", "webm", "avi", "m4v"],
   pdf: {
     merge: ["pdf", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "pptx", "ppt", "odp", "key", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "txt"],
     topdf: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "pptx", "ppt", "odp", "key", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "txt"],
@@ -385,12 +503,24 @@ const PDF_HINTS = {
   text: "Saves all text to a .txt file, one form-feed between pages.",
   images: "Saves every picture embedded in the PDF at its original quality.",
   ocr: "Adds a searchable text layer to scanned pages.",
+  number: "Prints page numbers at the bottom of every page.",
+  watermark: "Stamps faint diagonal text across every page.",
+  lock: "Encrypts the PDF with AES-256. It cannot be opened without the password.",
+  unlock: "Saves a copy without the password. You need to know the current one.",
 };
 const VERB = { upscale: "Upscale", convert: "Convert", merge: "Merge", split: "Split", pages: "Extract pages from",
   delete: "Delete pages from", rotate: "Rotate", topdf: "Make PDFs from", toimages: "Render", compress: "Compress",
-  text: "Extract text from", images: "Extract images from", ocr: "OCR" };
+  text: "Extract text from", images: "Extract images from", ocr: "OCR", number: "Number pages in",
+  watermark: "Watermark", lock: "Lock", unlock: "Unlock", fit: "Fit", cutout: "Cut out", shrink: "Shrink",
+  gif: "Make GIFs from", transcribe: "Transcribe" };
 
-const state = { tool: "upscale", files: [], busy: false };
+const state = { tool: "upscale", files: [], busy: false, job: null };
+const TOOL_NAMES = { upscale: "Upscale", convert: "Convert", pdf: "PDF", fit: "Wallpaper", cutout: "Cutout", video: "Video", transcribe: "Transcribe" };
+const NEEDS = {  // inputs that must be filled before running, per PDF action
+  pages: ["#pdf-spec", "Enter the pages to keep."], delete: ["#pdf-spec", "Enter the pages to delete."],
+  watermark: ["#pdf-wm-text", "Enter the watermark text."], lock: ["#pdf-password", "Enter a password."],
+  unlock: ["#pdf-password", "Enter the current password."],
+};
 let seq = 0;
 
 function api(path, opts = {}) {
@@ -443,7 +573,7 @@ function move(i, d) {
 }
 function removeFile(i) {
   const [f] = state.files.splice(i, 1);
-  if (f.thumb) URL.revokeObjectURL(f.thumb);
+  if (f.thumb?.startsWith("blob:")) URL.revokeObjectURL(f.thumb);
   render();
 }
 
@@ -479,7 +609,12 @@ function render() {
   // tool panels
   for (const t of document.querySelectorAll(".tabs button")) t.setAttribute("aria-selected", String(t.dataset.tool === state.tool));
   for (const p of document.querySelectorAll(".ticket")) p.hidden = p.dataset.for !== state.tool;
-  $("#ticket-tool").textContent = { upscale: "Upscale", convert: "Convert", pdf: "PDF" }[state.tool];
+  $("#ticket-tool").textContent = TOOL_NAMES[state.tool];
+  $("#fit-custom-wrap").hidden = $("#fit-size").value !== "custom";
+  $("#co-colour").hidden = radio("co-bg") !== "custom";
+  for (const o of document.querySelectorAll(".vid-opt")) o.hidden = o.dataset.act !== radio("vid-act");
+  $("#pdf-pw-hint").textContent = pdfAction() === "lock" ? "Anyone opening the file will need this. There is no way to recover it." : "The password the PDF opens with.";
+  $("#pdf-wm-val").textContent = `${$("#pdf-wm-opacity").value}%`;
   const act = pdfAction();
   for (const o of document.querySelectorAll(".pdf-opt")) o.hidden = !o.dataset.act.split(" ").includes(act);
   $("#pdf-hint").textContent = PDF_HINTS[act];
@@ -491,14 +626,19 @@ function render() {
   let problem = "";
   if (n && !usable.length) problem = `None of these files work here. ${acceptText(ok)}.`;
   else if (usable.length !== state.files.filter((f) => f.status !== "failed").length) problem = "Files marked “Not used by this tool” are skipped.";
-  if (state.tool === "pdf" && ["pages", "delete"].includes(act) && !$("#pdf-spec").value.trim()) problem ||= "Enter the pages to keep or delete.";
-  const blocking = !usable.length || (state.tool === "pdf" && ["pages", "delete"].includes(act) && !$("#pdf-spec").value.trim());
+  const need = state.tool === "pdf" && NEEDS[act];
+  const missing = need && !$(need[0]).value.trim();
+  if (missing) problem ||= need[1];
+  const customBad = state.tool === "fit" && $("#fit-size").value === "custom" && !/^\d{2,5}x\d{2,5}$/i.test($("#fit-custom").value.trim());
+  if (customBad) problem ||= "Enter the size as WIDTHxHEIGHT, e.g. 1290x2796.";
+  const blocking = !usable.length || missing || customBad;
   $("#problem").hidden = !problem;
   $("#problem").textContent = problem;
   $("#problem").classList.toggle("info", !blocking);
   const runBtn = $("#run");
   runBtn.disabled = state.busy || loading || blocking;
-  const verb = VERB[state.tool === "pdf" ? act : state.tool];
+  $("#cancel").hidden = !state.busy;
+  const verb = VERB[state.tool === "pdf" ? act : state.tool === "video" ? radio("vid-act") : state.tool];
   const count = usable.length;
   runBtn.textContent = !n ? "Add files to start" : state.busy ? "Working…" : `${verb} ${count} file${count === 1 ? "" : "s"}`;
   if (state.tool === "pdf" && act === "merge" && count) runBtn.textContent = `Merge ${count} file${count === 1 ? "" : "s"} into one PDF`;
@@ -511,11 +651,19 @@ function acceptText(list) {
 /* ---- run ---- */
 function options() {
   if (state.tool === "upscale") return { model: radio("up-model"), scale: radio("up-scale"), format: $("#up-format").value, maxSize: $("#up-max").value };
-  if (state.tool === "convert") return { format: radio("cv-format"), quality: $("#cv-quality").value };
+  if (state.tool === "convert") return { format: radio("cv-format"), quality: $("#cv-quality").value, strip: $("#cv-strip").checked };
+  if (state.tool === "fit") return { size: $("#fit-size").value === "custom" ? $("#fit-custom").value.trim() : $("#fit-size").value,
+    mode: radio("fit-mode"), align: $("#fit-align").value, model: $("#fit-model").value };
+  if (state.tool === "cutout") return { model: radio("co-model"), bg: radio("co-bg") === "custom" ? $("#co-colour").value : radio("co-bg") };
+  if (state.tool === "video") return { targetMb: $("#vid-target").value, width: $("#vid-width").value, fps: $("#vid-fps").value,
+    start: $("#vid-start").value, duration: $("#vid-duration").value };
+  if (state.tool === "transcribe") return { model: radio("tr-model"), lang: $("#tr-lang").value };
   const act = pdfAction();
   return {
     at: $("#pdf-at").value, pages: act === "rotate" ? $("#pdf-rot-pages").value : act === "toimages" ? $("#pdf-img-pages").value : $("#pdf-spec").value,
     degrees: radio("pdf-deg"), level: radio("pdf-level"), dpi: $("#pdf-dpi").value, format: $("#pdf-img-fmt").value, lang: $("#pdf-lang").value,
+    label: $("#pdf-label").value, start: $("#pdf-start").value, pos: $("#pdf-pos").value, text: $("#pdf-wm-text").value,
+    opacity: $("#pdf-wm-opacity").value / 100, password: $("#pdf-password").value,
   };
 }
 async function run() {
@@ -527,9 +675,11 @@ async function run() {
   const started = Date.now();
   try {
     const r = await api("/run", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tool: state.tool, action: pdfAction(), files: ids, options: options() }) });
+      body: JSON.stringify({ tool: state.tool, action: state.tool === "video" ? radio("vid-act") : pdfAction(), files: ids, options: options() }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || "The job could not start.");
+    state.job = j.job;
+    render();
     let s;
     do {
       await new Promise((res) => setTimeout(res, 350));
@@ -543,6 +693,8 @@ async function run() {
     showResults({ ok: false, outputs: [], log: [e.message] });
   } finally {
     state.busy = false;
+    state.job = null;
+    $("#cancel").disabled = false;
     $("#progress").hidden = true;
     render();
   }
@@ -585,16 +737,43 @@ function showResults(j) {
   $("#log-text").textContent = j.log.join("\n");
   if (!j.ok) $("#log").open = true;
 }
+function cancelJob() {
+  if (!state.job) return;
+  $("#cancel").disabled = true;
+  $("#progress-label").textContent = "Stopping…";
+  api("/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job: state.job }) });
+}
+async function loadPreloaded() {  // files passed by "Open in Media Tools"
+  try {
+    const list = await (await api("/preloaded")).json();
+    for (const p of list) {
+      const f = { key: ++seq, name: p.name, size: p.size, ext: ext(p.name), status: "ready", id: p.id, thumb: null, dims: null };
+      if (IMG_VIEW.includes(f.ext)) {
+        f.thumb = `/input/${p.id}?t=${TOKEN}`;
+        const probe = new Image();
+        probe.onload = () => { f.dims = `${probe.naturalWidth}×${probe.naturalHeight}`; render(); };
+        probe.src = f.thumb;
+      }
+      state.files.push(f);
+    }
+    if (list.length) {  // open on the tab that fits the first file
+      const e = ext(list[0].name);
+      state.tool = e === "pdf" ? "pdf" : ACCEPT.video.includes(e) && e !== "gif" ? "video" : ACCEPT.transcribe.includes(e) ? "transcribe" : state.tool;
+      render();
+    }
+  } catch { /* nothing preloaded */ }
+}
 function reveal(id) { api("/reveal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }); }
 
 /* ---- wiring ---- */
 for (const t of document.querySelectorAll(".tabs button")) t.addEventListener("click", () => { state.tool = t.dataset.tool; render(); });
 document.addEventListener("change", render);
-document.addEventListener("input", (e) => { if (e.target.id === "cv-quality") $("#cv-q-val").textContent = e.target.value; if (e.target.type === "text") render(); });
+document.addEventListener("input", (e) => { if (e.target.id === "cv-quality") $("#cv-q-val").textContent = e.target.value; render(); });
 $("#browse").addEventListener("click", () => $("#picker").click());
 $("#picker").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
-$("#clear").addEventListener("click", () => { state.files.forEach((f) => f.thumb && URL.revokeObjectURL(f.thumb)); state.files = []; render(); });
+$("#clear").addEventListener("click", () => { state.files.forEach((f) => f.thumb?.startsWith("blob:") && URL.revokeObjectURL(f.thumb)); state.files = []; render(); });
 $("#run").addEventListener("click", run);
+$("#cancel").addEventListener("click", cancelJob);
 $("#open-out").addEventListener("click", () => reveal(""));
 const drop = $("#drop");
 for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); });
@@ -603,6 +782,7 @@ document.addEventListener("drop", (e) => { if (e.dataTransfer?.files?.length) ad
 setInterval(() => api("/ping").catch(() => {}), 10000);
 api("/ping");
 render();
+loadPreloaded();
 </script>
 </body>
 </html>

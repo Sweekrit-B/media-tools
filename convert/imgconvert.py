@@ -38,13 +38,17 @@ def collect(paths):
             print(f"skip: {p} not found", file=sys.stderr)
 
 
-def convert_one(src, dst, fmt, quality):
+def convert_one(src, dst, fmt, quality, strip=False):
     # shortcut: multi-frame inputs (animated GIF, HEIC bursts) keep only the first frame.
     with Image.open(src) as im:
         icc = im.info.get("icc_profile")
         exif = im.getexif()
         im = ImageOps.exif_transpose(im)  # bake in rotation so viewers that ignore EXIF still show it upright
         exif.pop(0x0112, None)  # orientation tag is now applied
+        if strip:
+            exif = Image.Exif()  # drops GPS, camera, dates; the colour profile is not personal and stays
+            for key in ("exif", "xmp", "XML:com.adobe.xmp"):  # some encoders copy these from im.info
+                im.info.pop(key, None)
         if fmt in NO_ALPHA and im.mode in ("RGBA", "LA", "PA", "P"):
             im = im.convert("RGBA")
             bg = Image.new("RGB", im.size, "white")
@@ -59,6 +63,8 @@ def convert_one(src, dst, fmt, quality):
             kwargs["icc_profile"] = icc
         if exif and fmt != "gif":
             kwargs["exif"] = exif.tobytes()
+        elif strip and fmt != "gif":
+            kwargs["exif"] = None if fmt == "heic" else b""  # pillow-heif rejects b"", Pillow encoders want bytes
         dst.parent.mkdir(parents=True, exist_ok=True)
         im.save(dst, FORMATS[fmt], **kwargs)
         return im.size
@@ -72,6 +78,7 @@ def main(argv=None):
                     help="output file (single input) or folder (default: next to input)")
     ap.add_argument("-q", "--quality", type=int, default=92, help="jpg/webp/heic/avif quality (default 92)")
     ap.add_argument("-y", "--overwrite", action="store_true", help="replace existing output files")
+    ap.add_argument("--strip", action="store_true", help="remove EXIF/XMP metadata (GPS location, camera, dates)")
     a = ap.parse_args(argv)
 
     files = list(collect(a.inputs))
@@ -92,7 +99,7 @@ def main(argv=None):
                 failed += 1
                 continue
             claimed.add(dst.resolve())
-            jobs[pool.submit(convert_one, src, dst, a.format, a.quality)] = (src, dst)
+            jobs[pool.submit(convert_one, src, dst, a.format, a.quality, a.strip)] = (src, dst)
         for k, fut in enumerate(as_completed(jobs), 1):
             src, dst = jobs[fut]
             try:

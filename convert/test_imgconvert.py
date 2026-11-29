@@ -51,6 +51,20 @@ with tempfile.TemporaryDirectory() as d:
     assert ic.main([str(d / "twin.png"), str(d / "twin.bmp"), "-f", "webp"]) == 1
     assert Image.open(d / "twin.webp").convert("RGB").getpixel((4, 4))[2] > 200  # blue, from twin.png
 
+    # --strip removes GPS and camera info in every format; without it they are kept.
+    gps = d / "gps.jpg"
+    e = Image.Exif()
+    e[0x010F] = "PhoneMaker"
+    e.get_ifd(0x8825)[2] = (32.0, 52.0, 51.0)  # GPSLatitude
+    Image.new("RGB", (16, 16), "orange").save(gps, exif=e.tobytes())
+    assert ic.main([str(gps), "-f", "png"]) == 0
+    assert Image.open(d / "gps.png").getexif().get(0x010F) == "PhoneMaker"
+    for fmt in ["jpg", "webp", "heic", "avif", "tiff", "png"]:
+        out = d / "stripped" / f"gps.{fmt}"
+        assert ic.main([str(gps), "-f", fmt, "--strip", "-o", str(out)]) == 0, fmt
+        ex = Image.open(out).getexif()
+        assert 0x010F not in ex and not ex.get_ifd(0x8825), (fmt, dict(ex))
+
     # Existing output is not overwritten without -y.
     assert ic.main([str(clear), "-f", "jpg"]) == 1
     assert ic.main([str(clear), "-f", "jpg", "-y"]) == 0

@@ -8,7 +8,9 @@
 Run `pdftool <command> -h` for details on each command.
 """
 import argparse
+import getpass
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -241,6 +243,62 @@ def one_ocr(src, a):
     return f"{dst} (searchable)"
 
 
+def one_number(src, a):
+    with pymupdf.open(src) as doc:
+        total = doc.page_count
+        for i, page in enumerate(doc):
+            label = a.label.format(n=i + a.start, total=total + a.start - 1)
+            r = page.rect
+            width = pymupdf.get_text_length(label, fontsize=10)
+            x = r.width - 36 - width if a.pos == "bottom-right" else (r.width - width) / 2
+            # insert_text works in unrotated page space; derotate so numbers sit at the visible bottom.
+            page.insert_text(pymupdf.Point(x, r.height - 24) * page.derotation_matrix, label, fontsize=10,
+                             rotate=page.rotation, color=(0.25, 0.25, 0.25))
+        return save(doc, out_path(src, "_numbered", ".pdf", explicit_out(a), a.overwrite))
+
+
+def one_watermark(src, a):
+    with pymupdf.open(src) as doc:
+        for page in doc:
+            r = page.rect
+            size = min(r.width, r.height) / max(6, len(a.text)) * 1.6
+            width = pymupdf.get_text_length(a.text, fontsize=size)
+            centre = pymupdf.Point(r.width / 2, r.height / 2)
+            start = pymupdf.Point(centre.x - width / 2, centre.y + size / 3)
+            page.insert_text(start * page.derotation_matrix, a.text, fontsize=size, color=(0.5, 0.5, 0.5),
+                             fill_opacity=a.opacity, stroke_opacity=a.opacity,
+                             morph=(centre * page.derotation_matrix, pymupdf.Matrix(45)))
+        return save(doc, out_path(src, "_watermarked", ".pdf", explicit_out(a), a.overwrite))
+
+
+def password(a):
+    # shortcut: --password is visible to other local users in `ps`; fine on a personal machine, prompt otherwise.
+    return a.password if a.password is not None else getpass.getpass("PDF password: ")
+
+
+def one_lock(src, a):
+    pw = a.password
+    if not pw:
+        raise SystemExit("error: empty password")
+    with pymupdf.open(src) as doc:
+        if doc.needs_pass:
+            raise SystemExit(f"error: {src} is already locked")
+        dst = out_path(src, "_locked", ".pdf", explicit_out(a), a.overwrite)
+        doc.save(dst, garbage=3, deflate=True, encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw=pw, user_pw=pw)
+        return f"{dst} ({doc.page_count} pages, AES-256)"
+
+
+def one_unlock(src, a):
+    with pymupdf.open(src) as doc:
+        if not doc.needs_pass:
+            raise SystemExit(f"error: {src} has no password")
+        if not doc.authenticate(a.password):
+            raise SystemExit(f"error: wrong password for {src}")
+        dst = out_path(src, "_unlocked", ".pdf", explicit_out(a), a.overwrite)
+        doc.save(dst, garbage=3, deflate=True, encryption=pymupdf.PDF_ENCRYPT_NONE)
+        return f"{dst} ({doc.page_count} pages, no password)"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="pdftool", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
@@ -282,12 +340,29 @@ def main(argv=None):
     add("images", one_images, "extract embedded images into <name>_images/", many=True, output=False, per_file=True)
     p = add("ocr", one_ocr, "make scanned PDFs searchable (needs ocrmypdf)", many=True, per_file=True)
     p.add_argument("-l", "--lang", default="eng", help="tesseract language code(s), e.g. eng+spa")
+    p = add("number", one_number, "add page numbers", many=True, per_file=True)
+    p.add_argument("--start", type=int, default=1, help="number on the first page (default 1)")
+    p.add_argument("--pos", choices=["bottom-center", "bottom-right"], default="bottom-center")
+    p.add_argument("--label", default="{n}", help='text per page, e.g. "Page {n} of {total}" (default "{n}")')
+    p = add("watermark", one_watermark, "stamp diagonal text across every page", many=True, per_file=True)
+    p.add_argument("text", help='e.g. "DRAFT" or "CONFIDENTIAL"')
+    p.add_argument("--opacity", type=float, default=0.15, help="0.05 faint to 1 solid (default 0.15)")
+    for name, fn, help in [("lock", one_lock, "add a password (AES-256)"), ("unlock", one_unlock, "remove a password you know")]:
+        p = add(name, fn, help, many=True, per_file=True)
+        p.add_argument("--password", help="password (asked for if left out)")
 
     a = ap.parse_args(argv)
     inputs = a.inputs if hasattr(a, "inputs") else [a.input]
     for f in inputs:
         if not f.is_file():
             raise SystemExit(f"error: {f} not found")
+    if a.cmd in ("lock", "unlock"):
+        a.password = password(a)  # ask once here, not in each worker
+    # Only the two placeholders: str.format would otherwise allow lookups like {n.__class__}.
+    if a.cmd == "number" and not re.fullmatch(r"(?:[^{}]|\{n\}|\{total\})*", a.label):
+        raise SystemExit("error: --label may only use {n} and {total}")
+    if a.cmd == "watermark" and not 0 < a.opacity <= 1:
+        raise SystemExit("error: --opacity must be between 0 and 1")
     if a.per_file:
         return each(a.fn, a)
     a.fn(a)

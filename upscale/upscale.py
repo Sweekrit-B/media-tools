@@ -7,6 +7,8 @@ Usage:
   upscale ~/Pictures/folder -o out/      -> every image in folder, into out/
 """
 import argparse
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,7 +23,6 @@ BIN = HERE / "vendor/re/realesrgan-ncnn-vulkan"
 MODELS = {"photo": "realesrgan-x4plus", "anime": "realesrgan-x4plus-anime"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 BIN_READS = {".png", ".jpg", ".jpeg", ".webp"}  # everything else goes through a temporary PNG
-GPU_LOCK = threading.Lock()
 
 
 def collect(paths):
@@ -34,40 +35,42 @@ def collect(paths):
             print(f"skip: {p} not found", file=sys.stderr)
 
 
-def upscale_one(src, dst, model, scale, max_size, quality):
-    with tempfile.TemporaryDirectory() as tmp, Image.open(src) as orig:
+def prepare(src, feed_dir, idx):
+    """Check one input and place it in feed_dir for the batch run. Returns (upright size, ICC profile)."""
+    with Image.open(src) as orig:
         icc = orig.info.get("icc_profile")
         # The binary ignores EXIF orientation, so phone photos are turned upright first.
         im = ImageOps.exif_transpose(orig)
-        w, h = im.size
         ex = im.convert("RGBA").getextrema()
         # Fully transparent or single-colour inputs (e.g. an empty <canvas> saved from a web page).
         if ex[3][1] == 0 or all(lo == hi for lo, hi in ex):
             raise RuntimeError("input image is blank (fully transparent or one solid colour); re-download the original")
-        feed = src
         if orig.getexif().get(0x0112, 1) != 1 or src.suffix.lower() not in BIN_READS:
-            feed = Path(tmp) / "in.png"
-            im.save(feed)
-        raw = Path(tmp) / "out.png"
+            im.save(feed_dir / f"{idx:05d}.png")
+        else:
+            feed = feed_dir / f"{idx:05d}{src.suffix.lower()}"
+            try:
+                os.link(src, feed)  # the binary skips symlinks; a hard link costs no copy
+            except OSError:
+                shutil.copy(src, feed)
+        return im.size, icc
+
+
+def finish(raw, dst, size, scale, max_size, quality, icc):
+    """Resize the 4x model output to the requested scale and save it."""
+    with Image.open(raw) as im:
+        target = (size[0] * scale, size[1] * scale)
+        if max_size and max(target) > max_size:
+            k = max_size / max(target)
+            target = (max(1, round(target[0] * k)), max(1, round(target[1] * k)))
         # Both models are native 4x; smaller scales are a Lanczos downscale of the 4x result.
-        with GPU_LOCK:  # one model run at a time: each sizes its tiles to all of the GPU's memory
-            r = subprocess.run(
-                [BIN, "-i", feed, "-o", raw, "-n", MODELS[model], "-s", "4", "-m", HERE / "vendor/re/models"],
-                capture_output=True, text=True,
-            )
-        if r.returncode != 0 or not raw.exists():
-            raise RuntimeError(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "upscaler failed")
-        with Image.open(raw) as im:
-            target = (w * scale, h * scale)
-            if max_size and max(target) > max_size:
-                k = max_size / max(target)
-                target = (max(1, round(target[0] * k)), max(1, round(target[1] * k)))
-            if im.size != target:
-                im = im.resize(target, Image.LANCZOS)
-            if dst.suffix.lower() in {".jpg", ".jpeg"} and im.mode != "RGB":
-                im = im.convert("RGB")  # JPEG has no alpha channel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            im.save(dst, quality=quality, **({"icc_profile": icc} if icc else {}))
+        if im.size != target:
+            im = im.resize(target, Image.LANCZOS)
+        if dst.suffix.lower() in {".jpg", ".jpeg"} and im.mode != "RGB":
+            im = im.convert("RGB")  # JPEG has no alpha channel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        im.save(dst, quality=quality, **({"icc_profile": icc} if icc else {}))
+    raw.unlink()
     return target
 
 
@@ -93,31 +96,77 @@ def main(argv=None):
         sys.exit("error: no images found")
     single_file_out = a.output and len(files) == 1 and a.output.suffix
 
-    failed, jobs, claimed = 0, {}, set()
-    # Threads, not processes: the GPU step is serialised by GPU_LOCK, and Pillow releases
-    # the GIL while decoding, resizing and saving, so those overlap with the next image's GPU run.
-    with ThreadPoolExecutor(max_workers=min(len(files), 4)) as pool:
-        for src in files:
-            ext = "." + a.format if a.format else src.suffix
-            dst = a.output if single_file_out else (a.output or src.parent) / f"{src.stem}_x{a.scale}{ext}"
-            if dst.resolve() == src.resolve():
-                print(f"skip {src}: output would overwrite input", file=sys.stderr)
-                failed += 1
-                continue
-            if dst.resolve() in claimed or (dst.exists() and not a.overwrite):
-                print(f"skip {src}: {dst} exists (use -y to replace)", file=sys.stderr)
-                failed += 1
-                continue
+    plan, claimed, failed = [], set(), 0
+    for src in files:
+        ext = "." + a.format if a.format else src.suffix
+        dst = a.output if single_file_out else (a.output or src.parent) / f"{src.stem}_x{a.scale}{ext}"
+        if dst.resolve() == src.resolve():
+            print(f"skip {src}: output would overwrite input", file=sys.stderr)
+            failed += 1
+        elif dst.resolve() in claimed or (dst.exists() and not a.overwrite):
+            print(f"skip {src}: {dst} exists (use -y to replace)", file=sys.stderr)
+            failed += 1
+        else:
             claimed.add(dst.resolve())
-            jobs[pool.submit(upscale_one, src, dst, a.model, a.scale, a.max_size, a.quality)] = (src, dst)
-        for k, fut in enumerate(as_completed(jobs), 1):
-            src, dst = jobs[fut]
+            plan.append((src, dst))
+    if not plan:
+        return 1
+
+    n, done, lock = len(plan), 0, threading.Lock()
+
+    def report(src, msg, ok=True):
+        nonlocal done, failed
+        with lock:
+            done += 1
+            failed += not ok
+            print(f"[{done}/{n}] {msg}" if ok else f"[{done}/{n}] FAIL {src}: {msg}",
+                  file=sys.stdout if ok else sys.stderr, flush=True)
+
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=4) as pool:
+        feed_dir, out_dir = Path(tmp, "in"), Path(tmp, "out")
+        feed_dir.mkdir()
+        out_dir.mkdir()
+        ready = {}  # feed index -> (src, dst, size, icc)
+        for idx, fut in [(i, pool.submit(prepare, src, feed_dir, i)) for i, (src, _) in enumerate(plan)]:
+            src, dst = plan[idx]
             try:
-                w, h = fut.result()
-                print(f"[{k}/{len(jobs)}] {src} -> {dst} ({w}x{h})", flush=True)
+                ready[idx] = (src, dst, *fut.result())
             except Exception as e:
-                print(f"[{k}/{len(jobs)}] FAIL {src}: {e}", file=sys.stderr, flush=True)
-                failed += 1
+                report(src, e, ok=False)
+        if not ready:
+            return 1
+
+        # One model run for the whole batch: loading the model costs seconds, each image far less.
+        # As each "<in> -> <out> done" line arrives, resizing and saving start on the CPU pool.
+        proc = subprocess.Popen(
+            [BIN, "-i", feed_dir, "-o", out_dir, "-n", MODELS[a.model], "-s", "4", "-f", "png",
+             "-m", HERE / "vendor/re/models", "-v"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        tail, finishing = [], []
+
+        def submit_finish(idx):
+            src, dst, size, icc = ready.pop(idx)
+            fut = pool.submit(finish, out_dir / f"{idx:05d}.png", dst, size, a.scale, a.max_size, a.quality, icc)
+            fut.add_done_callback(lambda f: report(src, f"{src} -> {dst} ({f.result()[0]}x{f.result()[1]})")
+                                  if not f.exception() else report(src, f.exception(), ok=False))
+            finishing.append(fut)
+
+        for line in proc.stderr:
+            line = line.strip()
+            if line.endswith(" done"):
+                idx = int(Path(line.split(" -> ")[-1].removesuffix(" done")).stem)
+                if idx in ready:
+                    submit_finish(idx)
+            elif line and not line.startswith("[") and not line.endswith("%"):
+                tail.append(line)  # keep real messages, not GPU info or percentages
+        proc.wait()
+        for idx in list(ready):  # outputs the binary wrote without a "done" line
+            if (out_dir / f"{idx:05d}.png").exists():
+                submit_finish(idx)
+        for idx, (src, *_rest) in list(ready.items()):
+            report(src, tail[-1] if tail else "upscaler failed", ok=False)
+        for fut in finishing:
+            fut.exception()  # wait for every save before the temp folder is removed
     return 1 if failed else 0
 
 

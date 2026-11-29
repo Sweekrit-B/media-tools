@@ -7,21 +7,11 @@ from PIL import Image, ImageCms
 
 import upscale as up
 
-FAKE_BIN = """#!/usr/bin/env python3
-import sys
-from PIL import Image
-a = sys.argv
-src, dst = a[a.index("-i") + 1], a[a.index("-o") + 1]
-im = Image.open(src)  # like the real binary: decodes pixels, ignores EXIF orientation
-im.resize((im.width * 4, im.height * 4)).save(dst)
-"""
+FAKE_BIN = Path(__file__).resolve().parent / "fake_esrgan.py"  # stand-in for the GPU binary
 
 with tempfile.TemporaryDirectory() as d:
     d = Path(d)
-    fake = d / "fake-esrgan"
-    fake.write_text(FAKE_BIN)
-    fake.chmod(0o755)
-    up.BIN = fake
+    up.BIN = FAKE_BIN
 
     def photo(name, size=(80, 40), **save):
         im = Image.new("RGB", size, (200, 50, 50))
@@ -53,6 +43,14 @@ with tempfile.TemporaryDirectory() as d:
     Image.new("RGBA", (30, 30), (0, 0, 0, 0)).save(d / "blank.png")
     assert up.main([str(d / "blank.png")]) == 1
     assert not (d / "blank_x4.png").exists()
+
+    # A batch with one blank file: the rest still finish, exit code reports the failure.
+    for i in range(3):
+        photo(f"batch{i}.png", (10 + i, 10))
+    Image.new("RGB", (9, 9), "white").save(d / "batch-blank.png")
+    files = [str(d / f"batch{i}.png") for i in range(3)] + [str(d / "batch-blank.png")]
+    assert up.main(files + ["-s", "2"]) == 1
+    assert [Image.open(d / f"batch{i}_x2.png").size for i in range(3)] == [(20, 20), (22, 20), (24, 20)]
 
     # --max-size caps the longest edge.
     assert up.main([str(photo("wide.png", (100, 20))), "--max-size", "200"]) == 0

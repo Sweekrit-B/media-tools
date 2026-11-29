@@ -32,6 +32,19 @@ assert cv[cv.index("-f") + 1] == "jpg" and cv[cv.index("-q") + 1] == "1"
 rot = app.build_commands("pdf", "rotate", files, {"degrees": "-90", "pages": "2-3"})
 assert len(rot) == 2 and rot[0][-4:] == ["/tmp/a.pdf", "-90", "-p", "2-3"]
 
+# New tools: values are checked, odd text cannot become an option.
+assert rejected(tool="fit", action=None, files=files, o={"size": "1080x2400; rm"})
+assert rejected(tool="cutout", action=None, files=files, o={"bg": "red; rm -rf ~"})
+assert rejected(tool="transcribe", action=None, files=files, o={"lang": "--device=cuda"})
+assert rejected(tool="pdf", action="watermark", files=files, o={"text": ""})
+assert rejected(tool="pdf", action="lock", files=files, o={"password": "a\nb"})
+wm = app.build_commands("pdf", "watermark", files, {"text": "-o /etc/passwd", "opacity": "9"})[0]
+assert wm[-4:] == ["--", *files, "-o /etc/passwd"] and wm[wm.index("--opacity") + 1] == "1"
+vid = app.build_commands("video", "gif", files, {"width": "99999", "fps": "0", "start": "-5"})[0]
+assert vid[vid.index("--width") + 1] == "1920" and vid[vid.index("--fps") + 1] == "1"
+assert vid[vid.index("--start") + 1] == "0" and vid[-3:] == ["--", *files]
+assert "--strip" in app.build_commands("convert", None, files, {"strip": True})[0]
+
 # Host check and token check on a live server.
 server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -101,6 +114,57 @@ assert sorted(o["name"] for o in state["outputs"]) == ["pic0.webp", "pic1.webp",
 assert state["label"] == "3 of 3 files"
 assert seen == sorted(seen), "progress went backwards"
 assert call("GET", f"/job/{body['job']}")[0] == 404  # finished jobs are forgotten after the final read
+
+# Within-file progress: a video job's "NN% clip.mp4" lines move the bar before the file is done.
+import subprocess
+vid = app.OUT / "rec.mp4"
+subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "nullsrc=s=1280x720:d=12,geq=random(1)*255:128:128",
+                "-c:v", "libx264", "-qp", "12", str(vid)], check=True)
+vid_id = call("PUT", "/upload?name=rec.mp4", vid.read_bytes())[1]["id"]
+vid.unlink()
+status, body = call("POST", "/run", json.dumps({"tool": "video", "action": "shrink", "files": [vid_id],
+                                                "options": {"targetMb": "1"}}).encode(), "application/json")
+assert status == 200, body
+partial = []
+for _ in range(600):
+    state = call("GET", f"/job/{body['job']}")[1]
+    if state["finished"]:
+        break
+    partial.append(state["progress"])
+    time.sleep(0.05)
+assert state["ok"], state["log"]
+assert any(0 < x < 1 for x in partial), f"bar never moved during the encode: {sorted(set(partial))}"
+assert not any(line[:3].rstrip("%").isdigit() and "%" in line[:4] for line in state["log"]), "percent lines leaked into the log"
+
+# Cancel: a slow job stops, and nothing it half-wrote is kept.
+big = []
+for i in range(12):
+    src = app.OUT / f"big{i}.png"
+    Image.effect_noise((2400, 2400), 80).convert("RGB").save(src)
+    big.append(call("PUT", f"/upload?name=big{i}.png", src.read_bytes())[1]["id"])
+    src.unlink()
+status, body = call("POST", "/run", json.dumps({"tool": "convert", "files": big,
+                                                "options": {"format": "avif"}}).encode(), "application/json")
+time.sleep(1.5)
+call("POST", "/cancel", json.dumps({"job": body["job"]}).encode(), "application/json")
+for _ in range(100):
+    state = call("GET", f"/job/{body['job']}")[1]
+    if state["finished"]:
+        break
+    time.sleep(0.1)
+assert state["finished"] and state["cancelled"] and not state["ok"] and not state["outputs"], state
+assert not list(app.OUT.glob("big*")), "cancelled job left files behind"
+
+# "Open in Media Tools": files given on the command line show up in the page with previews.
+pre = app.OUT / "pre.png"
+Image.new("RGB", (5, 5), "red").save(pre)
+app.preload([str(pre), str(app.OUT / "missing.png")])
+listed = call("GET", "/preloaded")[1]
+assert [x["name"] for x in listed] == ["pre.png"]
+c = http.client.HTTPConnection("127.0.0.1", port)
+c.request("GET", f"/input/{listed[0]['id']}", headers={"Host": host, "X-Token": app.TOKEN})
+r = c.getresponse()
+assert r.status == 200 and r.getheader("Content-Type") == "image/png" and r.read()[:4] == b"\x89PNG"
 shutil.rmtree(app.OUT, ignore_errors=True)
 server.shutdown()
 shutil.rmtree(app.WORK, ignore_errors=True)
