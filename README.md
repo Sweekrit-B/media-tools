@@ -1,6 +1,8 @@
 # media-tools
 
-Local image and PDF tools for Linux, usable three ways: a desktop app, command-line tools, and right-click actions in GNOME Files (Nautilus). Everything runs on your machine; no files are uploaded anywhere.
+Local image, PDF, video and audio tools for Linux, usable three ways: a desktop app, command-line tools, and right-click actions in GNOME Files (Nautilus). Everything runs on your machine; no files are uploaded anywhere.
+
+> **About this code:** Most of this repository was written by an AI coding assistant (Claude). My part was mostly direction: choosing what to build, deciding which features and trade-offs I wanted, reviewing results, and testing the tools on my own machine. I built it as a personal utility, not as a showcase of my own programming.
 
 | Tool | Command | What it does |
 |---|---|---|
