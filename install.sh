@@ -34,7 +34,7 @@ cat > ~/.local/share/applications/media-tools.desktop <<EOF
 Type=Application
 Name=Media Tools
 Comment=Upscale and convert images; merge, split, compress and convert PDFs
-Exec=$APP/gui/app.py
+Exec="$APP/gui/app.py"
 Icon=$APP/gui/icon.svg
 Terminal=false
 Categories=Graphics;Utility;
@@ -49,13 +49,14 @@ S=~/.local/share/nautilus/scripts
 rm -f "$S/Upscale 4x (photo)" "$S/Upscale 4x (anime)" "$S/Convert to JPG" "$S/Convert to PNG" "$S/Convert to WEBP"
 mkdir -p "$S/Images" "$S/PDF"
 
-script() {  # script <path> <title> <command...>
+script() {  # script <path> <title> <command args...>; args are shell-quoted so paths with spaces work
   local f="$1" title="$2"; shift 2
+  local cmd; cmd="$(printf '%q ' "$@")"
   cat > "$f" <<EOF
 #!/usr/bin/env bash
 mapfile -t files <<< "\$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"
 cd "\$(dirname "\${files[0]}")"
-if out=\$($* "\${files[@]}" 2>&1); then
+if out=\$($cmd "\${files[@]}" 2>&1); then
   notify-send "$title: done" "\$out"
 else
   notify-send -u critical "$title: failed" "\$out"
@@ -63,18 +64,18 @@ fi
 EOF
   chmod +x "$f"
 }
-UP="python3 $APP/upscale/upscale.py"
-IC="$UV run --quiet --script $APP/convert/imgconvert.py"
-PT="$UV run --quiet --script $APP/pdf/pdftool.py"
-script "$S/Images/Upscale 4x (photo)" "Upscale" "$UP -m photo"
-script "$S/Images/Upscale 4x (art, anime)" "Upscale" "$UP -m anime"
+UP=(python3 "$APP/upscale/upscale.py")
+IC=("$UV" run --quiet --script "$APP/convert/imgconvert.py")
+PT=("$UV" run --quiet --script "$APP/pdf/pdftool.py")
+script "$S/Images/Upscale 4x (photo)" "Upscale" "${UP[@]}" -m photo
+script "$S/Images/Upscale 4x (art, anime)" "Upscale" "${UP[@]}" -m anime
 for fmt in jpg png webp; do
-  script "$S/Images/Convert to ${fmt^^}" "Convert to ${fmt^^}" "$IC -f $fmt"
+  script "$S/Images/Convert to ${fmt^^}" "Convert to ${fmt^^}" "${IC[@]}" -f "$fmt"
 done
-script "$S/PDF/Merge into one PDF" "Merge" "$PT merge"
-script "$S/PDF/Compress" "Compress" "$PT compress"
-script "$S/PDF/Convert to PDF" "Convert to PDF" "$PT topdf"
-script "$S/PDF/Pages to images" "Pages to images" "$PT toimages"
+script "$S/PDF/Merge into one PDF" "Merge" "${PT[@]}" merge
+script "$S/PDF/Compress" "Compress" "${PT[@]}" compress
+script "$S/PDF/Convert to PDF" "Convert to PDF" "${PT[@]}" topdf
+script "$S/PDF/Pages to images" "Pages to images" "${PT[@]}" toimages
 
 echo "Installed: upscale, imgconvert, pdftool, media-tools (also in your app menu as Media Tools)."
 command -v ocrmypdf > /dev/null || echo "Optional: sudo apt install ocrmypdf   # enables pdftool ocr"

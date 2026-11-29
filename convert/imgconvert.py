@@ -11,7 +11,9 @@ Usage:
   imgconvert logo.png -f webp -q 80
 """
 import argparse
+import os
 import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -77,23 +79,28 @@ def main(argv=None):
         sys.exit("error: no images found")
     single_file_out = a.output and len(files) == 1 and a.output.suffix
 
-    failed = 0
-    for i, src in enumerate(files, 1):
-        dst = a.output if single_file_out else (a.output or src.parent) / f"{src.stem}.{a.format}"
-        tag = f"[{i}/{len(files)}]"
-        if dst.resolve() == src.resolve():
-            print(f"{tag} skip {src}: already {a.format}", file=sys.stderr)
-            continue
-        if dst.exists() and not a.overwrite:
-            print(f"{tag} skip {src}: {dst} exists (use -y to replace)", file=sys.stderr)
-            failed += 1
-            continue
-        try:
-            w, h = convert_one(src, dst, a.format, a.quality)
-            print(f"{tag} {src} -> {dst} ({w}x{h})")
-        except Exception as e:
-            print(f"{tag} FAIL {src}: {e}", file=sys.stderr)
-            failed += 1
+    failed, jobs, claimed = 0, {}, set()
+    with ProcessPoolExecutor(max_workers=min(len(files), os.cpu_count() or 1)) as pool:
+        for src in files:
+            dst = a.output if single_file_out else (a.output or src.parent) / f"{src.stem}.{a.format}"
+            if dst.resolve() == src.resolve():
+                print(f"skip {src}: already {a.format}", file=sys.stderr)
+                continue
+            # claimed: a.png and a.jpg in one batch would both write a.webp
+            if dst.resolve() in claimed or (dst.exists() and not a.overwrite):
+                print(f"skip {src}: {dst} exists (use -y to replace)", file=sys.stderr)
+                failed += 1
+                continue
+            claimed.add(dst.resolve())
+            jobs[pool.submit(convert_one, src, dst, a.format, a.quality)] = (src, dst)
+        for k, fut in enumerate(as_completed(jobs), 1):
+            src, dst = jobs[fut]
+            try:
+                w, h = fut.result()
+                print(f"[{k}/{len(jobs)}] {src} -> {dst} ({w}x{h})", flush=True)
+            except Exception as e:
+                print(f"[{k}/{len(jobs)}] FAIL {src}: {e}", file=sys.stderr, flush=True)
+                failed += 1
     return 1 if failed else 0
 
 

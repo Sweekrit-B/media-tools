@@ -32,9 +32,11 @@ MAX_UPLOAD = 2 * 1024**3
 
 uploads = {}   # id -> Path of uploaded file
 outputs = {}   # id -> Path of a result in OUT
+jobs = {}      # id -> live state of a running job, polled by the page
 last_ping = time.monotonic()
 
 PAGES_RE = re.compile(r"^[0-9][0-9,\- ]*$")
+PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\] ")
 LANG_RE = re.compile(r"^[a-z_]{3,8}(\+[a-z_]{3,8})*$")
 PDF_ACTIONS = {"merge", "split", "compress", "topdf", "toimages", "pages", "delete",
                "rotate", "text", "images", "ocr"}
@@ -115,36 +117,57 @@ def unique(path):
     return path
 
 
-def run_job(tool, action, ids, opts):
-    if not ids or any(i not in uploads for i in ids):
-        raise ValueError("Add at least one file first.")
+def new_job():
+    return {"progress": 0.0, "label": "", "log": [], "outputs": [], "ok": None, "finished": False, "outDir": str(OUT)}
+
+
+def run_job(state, tool, action, ids, opts):
+    """Run in a background thread, updating `state` as each file finishes so the page can poll it."""
     job = WORK / f"job-{uuid.uuid4().hex[:8]}"
     job.mkdir()
-    files = []
-    for i in ids:  # copy so every input sits in one folder and outputs land beside them
-        dst = unique(job / uploads[i].name)
-        shutil.copy2(uploads[i], dst)
-        files.append(dst)
-    log, ok = [], True
-    for cmd in build_commands(tool, action, files, opts):
-        r = subprocess.run(cmd, cwd=job, capture_output=True, text=True)
-        log += [line for line in (r.stdout + r.stderr).splitlines() if line.strip()]
-        ok &= r.returncode == 0
-    OUT.mkdir(parents=True, exist_ok=True)
-    results = []
-    for p in sorted(set(job.iterdir()) - set(files)):
-        dst = unique(OUT / p.name)
-        shutil.move(p, dst)
-        items = sorted(dst.iterdir()) if dst.is_dir() else [dst]
-        for f in items:
-            oid = uuid.uuid4().hex
-            outputs[oid] = f
-            results.append({"id": oid, "name": f.name, "folder": dst.name if dst.is_dir() else None,
-                            "size": f.stat().st_size, "path": str(f)})
-    shutil.rmtree(job, ignore_errors=True)
-    # Strip the temp job folder from log lines so the user sees plain file names.
-    log = [line.replace(str(job) + "/", "") for line in log]
-    return {"ok": ok and bool(results), "log": log, "outputs": results, "outDir": str(OUT)}
+    try:
+        files = []
+        for i in ids:  # link so every input sits in one folder and outputs land beside them, without a second copy
+            dst = unique(job / uploads[i].name)
+            try:
+                os.link(uploads[i], dst)
+            except OSError:
+                shutil.copy2(uploads[i], dst)
+            files.append(dst)
+        ok = True
+        cmds = build_commands(tool, action, files, opts)
+        for ci, cmd in enumerate(cmds):
+            p = subprocess.Popen(cmd, cwd=job, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                 env={**os.environ, "PYTHONUNBUFFERED": "1"})
+            for line in p.stdout:
+                # Strip the temp job folder so the user sees plain file names.
+                line = line.rstrip().replace(str(job) + "/", "")
+                if not line:
+                    continue
+                state["log"].append(line)
+                m = PROGRESS_RE.match(line)  # the CLIs print "[done/total] ..." as each file finishes
+                if m:
+                    k, n = int(m[1]), int(m[2])
+                    state["progress"] = (ci + k / n) / len(cmds)
+                    state["label"] = f"{k} of {n} files" if len(cmds) == 1 else f"File {ci + 1} of {len(cmds)}"
+            ok &= p.wait() == 0
+            state["progress"] = (ci + 1) / len(cmds)
+        OUT.mkdir(parents=True, exist_ok=True)
+        for p in sorted(set(job.iterdir()) - set(files)):
+            dst = unique(OUT / p.name)
+            shutil.move(p, dst)
+            for f in sorted(dst.iterdir()) if dst.is_dir() else [dst]:
+                oid = uuid.uuid4().hex
+                outputs[oid] = f
+                state["outputs"].append({"id": oid, "name": f.name, "folder": dst.name if dst.is_dir() else None,
+                                         "size": f.stat().st_size})
+        state["ok"] = ok and bool(state["outputs"])
+    except Exception as e:  # report instead of leaving the page polling a dead job
+        state["log"].append(f"error: {e}")
+        state["ok"] = False
+    finally:
+        shutil.rmtree(job, ignore_errors=True)
+        state["finished"] = True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -160,8 +183,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def host_ok(self):
+        # A wrong Host means a DNS-rebinding page is calling; refuse before it can read the token from "/".
+        if self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}":
+            return True
+        self.send(421, {"error": "wrong host"})
+        return False
+
     def authed(self):
         # Token blocks other web pages in the browser from driving this local server.
+        if not self.host_ok():
+            return False
         if self.headers.get("X-Token") == TOKEN or parse_qs(urlparse(self.path).query).get("t") == [TOKEN]:
             return True
         self.send(403, {"error": "forbidden"})
@@ -171,6 +203,8 @@ class Handler(BaseHTTPRequestHandler):
         global last_ping
         url = urlparse(self.path)
         if url.path == "/":
+            if not self.host_ok():
+                return
             html = (HERE / "index.html").read_text().replace("__TOKEN__", TOKEN)
             return self.send(200, html.encode(), "text/html; charset=utf-8")
         if not self.authed():
@@ -178,6 +212,14 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/ping":
             last_ping = time.monotonic()
             return self.send(200, {"ok": True})
+        if url.path.startswith("/job/"):
+            state = jobs.get(url.path[5:])
+            if not state:
+                return self.send(404, {"error": "unknown job"})
+            snapshot = {**state, "log": list(state["log"]), "outputs": list(state["outputs"])}
+            if state["finished"]:
+                jobs.pop(url.path[5:], None)  # the page has the final result; nothing else asks again
+            return self.send(200, snapshot)
         if url.path.startswith("/file/"):
             f = outputs.get(url.path[6:])
             if not f or not f.exists():
@@ -197,7 +239,9 @@ class Handler(BaseHTTPRequestHandler):
         size = int(self.headers.get("Content-Length") or 0)
         if not 0 < size <= MAX_UPLOAD:
             return self.send(413, {"error": "File is empty or larger than 2 GB."})
-        name = Path(unquote(parse_qs(url.query).get("name", ["file"])[0])).name[:200] or "file"
+        name = Path(unquote(parse_qs(url.query).get("name", ["file"])[0])).name[:200]
+        if name in {"", ".", ".."}:
+            name = "file"
         uid = uuid.uuid4().hex
         d = WORK / "uploads" / uid
         d.mkdir(parents=True)
@@ -219,11 +263,17 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         path = urlparse(self.path).path
         if path == "/run":
+            tool, action, ids, opts = body.get("tool"), body.get("action"), body.get("files", []), body.get("options", {})
             try:
-                return self.send(200, run_job(body.get("tool"), body.get("action"), body.get("files", []),
-                                              body.get("options", {})))
+                if not ids or any(i not in uploads for i in ids):
+                    raise ValueError("Add at least one file first.")
+                build_commands(tool, action, ["/check"], opts)  # validate now so mistakes return 400, not a failed job
             except ValueError as e:
                 return self.send(400, {"error": str(e)})
+            jid = uuid.uuid4().hex
+            jobs[jid] = new_job()
+            threading.Thread(target=run_job, args=(jobs[jid], tool, action, ids, opts), daemon=True).start()
+            return self.send(200, {"job": jid})
         if path == "/reveal":
             f = outputs.get(body.get("id", ""))
             target = f if f and f.exists() else OUT

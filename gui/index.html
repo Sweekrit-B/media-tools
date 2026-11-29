@@ -167,10 +167,17 @@ input:focus, select:focus { border-color: var(--magenta); outline: none; box-sha
 .notice { padding: 10px 12px; border-radius: var(--r); background: var(--bad-wash); color: var(--bad); font-size: 13px; }
 .notice.info { background: var(--paper); color: var(--ink-2); }
 .run-bar { display: flex; align-items: center; gap: 12px; margin-top: auto; padding-top: 6px; flex-wrap: wrap; }
-.run-bar .status { color: var(--ink-2); font-size: 13px; }
-.spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } .drop { transition: none; } }
+.progress { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.progress .track { height: 8px; border-radius: 4px; background: var(--paper); border: 1px solid var(--rule); overflow: hidden; position: relative; }
+.progress .track span { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--magenta); transition: width .3s ease; }
+.progress.indeterminate .track span { width: 30%; animation: slide 1.2s ease-in-out infinite; }
+#progress-label { font-size: 12px; color: var(--ink-2); }
+@keyframes slide { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .progress .track span { transition: none; }
+  .progress.indeterminate .track span { animation: none; left: 0; width: 100%; opacity: .35; }
+  .drop { transition: none; }
+}
 
 /* proofs */
 .proofs { grid-column: 1 / -1; }
@@ -335,7 +342,10 @@ details.log pre {
     <div class="notice" id="problem" hidden></div>
     <div class="run-bar">
       <button class="btn primary" id="run" disabled>Add files to start</button>
-      <span class="status" id="status" role="status"></span>
+      <div class="progress" id="progress" hidden>
+        <div class="track" role="progressbar" id="progress-bar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100"><span id="progress-fill"></span></div>
+        <span class="mono" id="progress-label" role="status"></span>
+      </div>
     </div>
   </section>
 
@@ -512,23 +522,44 @@ async function run() {
   const ok = accepted();
   const ids = state.files.filter((f) => f.status === "ready" && ok.includes(f.ext)).map((f) => f.id);
   state.busy = true;
-  $("#status").replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }));
-  $("#status").append(" Running — large images can take a minute");
+  showProgress({ progress: 0, label: "" }, ids.length);
   render();
+  const started = Date.now();
   try {
     const r = await api("/run", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tool: state.tool, action: pdfAction(), files: ids, options: options() }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || "The job could not start.");
-    showResults(j);
-    $("#status").textContent = "";
+    let s;
+    do {
+      await new Promise((res) => setTimeout(res, 350));
+      const pr = await api(`/job/${j.job}`);
+      if (!pr.ok) throw new Error("Lost track of the job. Check the output folder.");
+      s = await pr.json();
+      showProgress(s, ids.length, started);
+    } while (!s.finished);
+    showResults(s);
   } catch (e) {
-    $("#status").textContent = "";
     showResults({ ok: false, outputs: [], log: [e.message] });
   } finally {
     state.busy = false;
+    $("#progress").hidden = true;
     render();
   }
+}
+function showProgress(s, n, started) {
+  const box = $("#progress");
+  box.hidden = false;
+  // Before the first file finishes there is no number to show, so the bar slides instead.
+  const known = s.progress > 0;
+  box.classList.toggle("indeterminate", !known);
+  $("#progress-fill").style.width = known ? `${Math.round(s.progress * 100)}%` : "";
+  const bar = $("#progress-bar");
+  if (known) bar.setAttribute("aria-valuenow", String(Math.round(s.progress * 100)));
+  else bar.removeAttribute("aria-valuenow");
+  const secs = started ? Math.round((Date.now() - started) / 1000) : 0;
+  const what = s.label ? `${s.label} done` : `Working on ${n} file${n === 1 ? "" : "s"}`;
+  $("#progress-label").textContent = `${what} · ${secs}s`;
 }
 function showResults(j) {
   const line = $("#result-line");

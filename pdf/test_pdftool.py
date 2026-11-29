@@ -83,6 +83,12 @@ with tempfile.TemporaryDirectory() as d:
     pt.main(["images", str(b)])
     assert len(list((d / "b_images").iterdir())) == 1  # same image on 2 pages, saved once
 
+    # Batch in parallel: one corrupt file fails, the others still finish.
+    bad = d / "bad.pdf"
+    bad.write_bytes(b"not a pdf")
+    assert pt.main(["text", str(a), str(b), str(bad)]) == 1
+    assert (d / "a (2).txt").exists() and (d / "b.txt").exists() and not (d / "bad.txt").exists()
+
     # compress (ghostscript) and office -> PDF (LibreOffice)
     pt.main(["compress", str(b)])
     if shutil.which("soffice"):

@@ -45,6 +45,12 @@ with tempfile.TemporaryDirectory() as d:
     assert ic.main([str(clear), "-f", "jpg"]) == 0
     assert Image.open(d / "clear.jpg").getpixel((4, 4)) >= (250, 250, 250)
 
+    # Parallel batch: two inputs that map to the same output name; only the first is written.
+    Image.new("RGB", (8, 8), "blue").save(d / "twin.png")
+    Image.new("RGB", (8, 8), "green").save(d / "twin.bmp")
+    assert ic.main([str(d / "twin.png"), str(d / "twin.bmp"), "-f", "webp"]) == 1
+    assert Image.open(d / "twin.webp").convert("RGB").getpixel((4, 4))[2] > 200  # blue, from twin.png
+
     # Existing output is not overwritten without -y.
     assert ic.main([str(clear), "-f", "jpg"]) == 1
     assert ic.main([str(clear), "-f", "jpg", "-y"]) == 0

@@ -30,9 +30,9 @@ For OCR, also run `sudo apt install ocrmypdf`.
 
 ## Desktop app
 
-Open **Media Tools** from the app menu, or run `media-tools`. Drop files onto the window, pick a tool and its options, and press the run button. Results appear as previews and are saved to `~/Downloads/media-tools/`. For PDF merges, the order of the file list is the page order; use the arrows to rearrange.
+Open **Media Tools** from the app menu, or run `media-tools`. Drop files onto the window, pick a tool and its options, and press the run button. A progress bar shows how many files are done. Results appear as previews and are saved to `~/Downloads/media-tools/`. For PDF merges, the order of the file list is the page order; use the arrows to rearrange.
 
-The app is a small local web page served by `gui/app.py` on `127.0.0.1` with a random per-launch token, shown in a native GTK window. It calls the same command-line tools described below and stops when the window closes.
+The app is a small local web page served by `gui/app.py` on `127.0.0.1` with a random per-launch token and a Host-header check (against DNS rebinding), shown in a native GTK window. It calls the same command-line tools described below and stops when the window closes.
 
 ## Command line
 
@@ -45,7 +45,7 @@ upscale ~/Pictures/trip -s 3 -o ~/out/     # whole folder
 upscale big.png --max-size 4000            # cap the longest edge
 ```
 
-Options: `-s 2|3|4`, `-m photo|anime`, `-f png|jpg|webp`, `-o PATH`, `--max-size PX`, `-q QUALITY`. Blank inputs (fully transparent or one solid colour) are rejected with a message.
+Options: `-s 2|3|4`, `-m photo|anime`, `-f png|jpg|webp`, `-o PATH`, `--max-size PX`, `-q QUALITY`, `-y` to replace existing files. Phone photos are turned upright using their EXIF orientation, and colour profiles are kept. Blank inputs (fully transparent or one solid colour) are rejected with a message. Batches overlap CPU work (decoding, resizing, saving) across images while the GPU runs one image at a time.
 
 ### imgconvert
 
@@ -55,7 +55,7 @@ imgconvert ~/Pictures/iphone -f jpg -o ~/jpgs/
 imgconvert logo.png -f webp -q 80
 ```
 
-Options: `-f FORMAT` (required), `-o PATH`, `-q QUALITY` (default 92), `-y` to replace existing files. Transparent images are flattened onto white for JPG and BMP.
+Options: `-f FORMAT` (required), `-o PATH`, `-q QUALITY` (default 92), `-y` to replace existing files. Transparent images are flattened onto white for JPG and BMP. Batches convert one file per CPU core in parallel.
 
 ### pdftool
 
@@ -74,24 +74,26 @@ pdftool images paper.pdf                           # -> paper_images/
 pdftool ocr scan.pdf -l eng                        # -> scan_ocr.pdf (needs ocrmypdf)
 ```
 
-Page lists are 1-based: `1-3,5`, open-ended `8-`, reversed `10-1`. Default outputs are written next to the input and never overwrite anything (`merged (2).pdf` and so on). An explicit `-o` path that already exists needs `-y`. `compress` keeps the original and writes nothing if the result would not be smaller.
+Page lists are 1-based: `1-3,5`, open-ended `8-`, reversed `10-1`. Default outputs are written next to the input and never overwrite anything (`merged (2).pdf` and so on). An explicit `-o` path that already exists needs `-y`, and `-o` can never be the input file itself. Commands that take several files (`compress`, `topdf`, `toimages`, `text`, `images`, `ocr`) process them in parallel and print `[done/total]` as each finishes; one failed file does not stop the rest. `compress` keeps the original and writes nothing if the result would not be smaller.
 
 ## Tests
 
 ```bash
+upscale/test_upscale.py
 convert/test_imgconvert.py
 pdf/test_pdftool.py
+gui/test_app.py
 ```
 
-Both build their own sample files in a temporary folder and check every command, including page order, rotation, HEIC round trips, transparency handling, and the overwrite guards.
+Each builds its own sample files in a temporary folder. They cover every command, page order, EXIF rotation, HEIC round trips, transparency, overwrite guards, parallel batches with a failing file, and the app's input validation, Host check, and job progress. `test_upscale.py` swaps the GPU binary for a small stand-in, so it runs without a GPU.
 
 ## Layout
 
 ```
-upscale/    upscale.py (wraps realesrgan-ncnn-vulkan)
+upscale/    upscale.py (wraps realesrgan-ncnn-vulkan), test_upscale.py
 convert/    imgconvert.py, test_imgconvert.py
 pdf/        pdftool.py, test_pdftool.py
-gui/        app.py (local server + GTK window), index.html, icon.svg
+gui/        app.py (local server + GTK window), index.html, icon.svg, test_app.py
 install.sh  installs everything above
 ```
 

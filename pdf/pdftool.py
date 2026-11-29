@@ -8,10 +8,12 @@
 Run `pdftool <command> -h` for details on each command.
 """
 import argparse
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import pymupdf
@@ -19,7 +21,6 @@ import pymupdf
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 OFFICE_EXTS = {".pptx", ".ppt", ".odp", ".key", ".docx", ".doc", ".odt", ".rtf",
                ".xlsx", ".xls", ".ods", ".txt"}
-OVERWRITE = False
 
 
 def unique(path):
@@ -32,11 +33,13 @@ def unique(path):
     return path
 
 
-def out_path(src, suffix, ext, explicit=None):
+def out_path(src, suffix, ext, explicit=None, overwrite=False):
     """Explicit outputs need -y to replace; default outputs get a free name."""
     if explicit:
         explicit = Path(explicit)
-        if explicit.exists() and not OVERWRITE:
+        if explicit.resolve() == Path(src).resolve():
+            raise SystemExit(f"error: output {explicit} is the input file; pick another name")
+        if explicit.exists() and not overwrite:
             raise SystemExit(f"error: {explicit} exists (use -y to replace)")
         return explicit
     return unique(Path(src).with_name(f"{Path(src).stem}{suffix}{ext}"))
@@ -49,8 +52,11 @@ def parse_pages(spec, n):
         if not part:
             continue
         lo, sep, hi = part.partition("-")
-        a = int(lo) if lo else 1
-        b = (int(hi) if hi else n) if sep else a
+        try:
+            a = int(lo) if lo else 1
+            b = (int(hi) if hi else n) if sep else a
+        except ValueError:
+            raise SystemExit(f"error: '{part}' is not a page or range like 1-3,5") from None
         if not (1 <= a <= n and 1 <= b <= n):
             raise SystemExit(f"error: page range '{part}' outside 1-{n}")
         out.extend(range(a - 1, b) if a <= b else range(a - 1, b - 2, -1))
@@ -84,19 +90,42 @@ def open_as_pdf(path, tmp):
 
 def save(doc, dst):
     doc.save(dst, garbage=3, deflate=True)
-    print(f"{dst} ({doc.page_count} pages)")
+    return f"{dst} ({doc.page_count} pages)"
 
 
-# ---- commands -------------------------------------------------------------
+def each(fn, a):
+    """Run fn(src, a) for every input, in parallel, printing [done/total] as each finishes."""
+    n, failed = len(a.inputs), 0
+    # One input: stay in-process. Several: one process per CPU core (PyMuPDF work holds the GIL).
+    pool = ProcessPoolExecutor if n > 1 else ThreadPoolExecutor
+    with pool(max_workers=min(n, os.cpu_count() or 1)) as ex:
+        futures = {ex.submit(fn, src, a): src for src in a.inputs}
+        for k, fut in enumerate(as_completed(futures), 1):
+            try:
+                print(f"[{k}/{n}] {fut.result()}", flush=True)
+            except (Exception, SystemExit) as e:
+                print(f"[{k}/{n}] FAIL {futures[fut]}: {str(e).removeprefix('error: ')}", file=sys.stderr, flush=True)
+                failed += 1
+    return 1 if failed else 0
+
+
+def explicit_out(a):
+    """-o applies only when there is a single input."""
+    return a.output if len(a.inputs) == 1 else None
+
+
+# ---- whole-batch commands ---------------------------------------------------
 
 def cmd_merge(a):
     files = sorted(a.inputs, key=lambda p: str(p).lower()) if a.sort else a.inputs
-    dst = out_path(files[0], "", ".pdf", a.output) if a.output else unique(Path(files[0]).with_name("merged.pdf"))
+    dst = out_path(files[0], "", ".pdf", a.output, a.overwrite) if a.output \
+        else unique(Path(files[0]).with_name("merged.pdf"))
     with tempfile.TemporaryDirectory() as tmp, pymupdf.open() as out:
-        for f in files:
+        for k, f in enumerate(files, 1):
             with open_as_pdf(f, tmp) as d:
                 out.insert_pdf(d)
-        save(out, dst)
+            print(f"[{k}/{len(files)}] added {f}", flush=True)
+        print(save(out, dst))
 
 
 def cmd_split(a):
@@ -110,13 +139,13 @@ def cmd_split(a):
             end = starts[i + 1] - 1 if i + 1 < len(starts) else n - 1
             with pymupdf.open() as part:
                 part.insert_pdf(doc, from_page=start, to_page=end)
-                save(part, out_path(a.input, f"_p{start + 1}-{end + 1}" if end > start else f"_p{start + 1}", ".pdf"))
+                print(save(part, out_path(a.input, f"_p{start + 1}-{end + 1}" if end > start else f"_p{start + 1}", ".pdf")))
 
 
 def cmd_pages(a):
     with pymupdf.open(a.input) as doc:
         doc.select(parse_pages(a.pages, doc.page_count))
-        save(doc, out_path(a.input, "_pages", ".pdf", a.output))
+        print(save(doc, out_path(a.input, "_pages", ".pdf", a.output, a.overwrite)))
 
 
 def cmd_delete(a):
@@ -125,7 +154,7 @@ def cmd_delete(a):
         if len(drop) == doc.page_count:
             raise SystemExit("error: that would delete every page")
         doc.select([i for i in range(doc.page_count) if i not in drop])
-        save(doc, out_path(a.input, "_trimmed", ".pdf", a.output))
+        print(save(doc, out_path(a.input, "_trimmed", ".pdf", a.output, a.overwrite)))
 
 
 def cmd_rotate(a):
@@ -135,95 +164,88 @@ def cmd_rotate(a):
         for i in parse_pages(a.pages or "1-", doc.page_count):
             page = doc[i]
             page.set_rotation((page.rotation + a.degrees) % 360)
-        save(doc, out_path(a.input, "_rotated", ".pdf", a.output))
+        print(save(doc, out_path(a.input, "_rotated", ".pdf", a.output, a.overwrite)))
 
 
-def cmd_compress(a):
-    for src in a.inputs:
-        dst = out_path(src, "_compressed", ".pdf", a.output if len(a.inputs) == 1 else None)
-        r = subprocess.run(
-            ["gs", "-sDEVICE=pdfwrite", "-dCompatibilityLevel=1.5", f"-dPDFSETTINGS=/{a.level}",
-             "-dNOPAUSE", "-dBATCH", "-dQUIET", f"-sOutputFile={dst}", str(src)],
-            capture_output=True, text=True)
-        if r.returncode != 0 or not dst.exists():
-            raise SystemExit(f"error: ghostscript failed on {src}: {r.stderr.strip()}")
-        before, after = Path(src).stat().st_size, dst.stat().st_size
-        if after >= before:
-            dst.unlink()
-            print(f"{src}: already as small as it gets ({before / 1e6:.2f} MB), no file written")
-        else:
-            print(f"{dst} ({before / 1e6:.2f} MB -> {after / 1e6:.2f} MB, -{100 - after * 100 // before}%)")
+# ---- per-file commands (run through each(), return a one-line result) ------
+
+def one_compress(src, a):
+    dst = out_path(src, "_compressed", ".pdf", explicit_out(a), a.overwrite)
+    r = subprocess.run(
+        ["gs", "-sDEVICE=pdfwrite", "-dCompatibilityLevel=1.5", f"-dPDFSETTINGS=/{a.level}",
+         "-dNOPAUSE", "-dBATCH", "-dQUIET", f"-sOutputFile={dst}", str(src)],
+        capture_output=True, text=True)
+    if r.returncode != 0 or not dst.exists():
+        raise SystemExit(f"error: ghostscript failed on {src}: {r.stderr.strip()}")
+    before, after = Path(src).stat().st_size, dst.stat().st_size
+    if after >= before:
+        dst.unlink()
+        return f"{src}: already as small as it gets ({before / 1e6:.2f} MB), no file written"
+    return f"{dst} ({before / 1e6:.2f} MB -> {after / 1e6:.2f} MB, -{100 - after * 100 // before}%)"
 
 
-def cmd_topdf(a):
-    with tempfile.TemporaryDirectory() as tmp:
-        for src in a.inputs:
-            if Path(src).suffix.lower() == ".pdf":
-                print(f"skip {src}: already a PDF", file=sys.stderr)
-                continue
-            with open_as_pdf(src, tmp) as doc:
-                save(doc, out_path(src, "", ".pdf", a.output if len(a.inputs) == 1 else None))
+def one_topdf(src, a):
+    if Path(src).suffix.lower() == ".pdf":
+        return f"skip {src}: already a PDF"
+    with tempfile.TemporaryDirectory() as tmp, open_as_pdf(src, tmp) as doc:  # own LibreOffice profile per file
+        return save(doc, out_path(src, "", ".pdf", explicit_out(a), a.overwrite))
 
 
-def cmd_toimages(a):
-    for src in a.inputs:
-        with pymupdf.open(src) as doc:
-            folder = unique(Path(src).with_name(f"{Path(src).stem}_pages"))
-            folder.mkdir()
-            idx = parse_pages(a.pages, doc.page_count) if a.pages else range(doc.page_count)
-            for i in idx:
-                doc[i].get_pixmap(dpi=a.dpi).save(folder / f"page-{i + 1:03d}.{a.format}")
-            print(f"{folder}/ ({len(idx)} images at {a.dpi} dpi)")
+def one_toimages(src, a):
+    with pymupdf.open(src) as doc:
+        idx = parse_pages(a.pages, doc.page_count) if a.pages else range(doc.page_count)
+        folder = unique(Path(src).with_name(f"{Path(src).stem}_pages"))
+        folder.mkdir()
+        for i in idx:
+            doc[i].get_pixmap(dpi=a.dpi).save(folder / f"page-{i + 1:03d}.{a.format}")
+    return f"{folder}/ ({len(idx)} images at {a.dpi} dpi)"
 
 
-def cmd_text(a):
-    for src in a.inputs:
-        with pymupdf.open(src) as doc:
-            text = "\f".join(page.get_text() for page in doc)  # form feed between pages
-        dst = out_path(src, "", ".txt")
-        dst.write_text(text)
-        print(f"{dst} ({len(text)} chars)" + ("  -- no text found; try `pdftool ocr` first" if not text.strip() else ""))
+def one_text(src, a):
+    with pymupdf.open(src) as doc:
+        text = "\f".join(page.get_text() for page in doc)  # form feed between pages
+    dst = out_path(src, "", ".txt")
+    dst.write_text(text)
+    return f"{dst} ({len(text)} chars)" + ("  -- no text found; try `pdftool ocr` first" if not text.strip() else "")
 
 
-def cmd_images(a):
-    for src in a.inputs:
-        with pymupdf.open(src) as doc:
-            folder = unique(Path(src).with_name(f"{Path(src).stem}_images"))
-            seen, count = set(), 0
-            for page in doc:
-                for img in page.get_images(full=True):
-                    xref = img[0]
-                    if xref in seen:
-                        continue
-                    seen.add(xref)
-                    # shortcut: transparency masks are saved as-is, not merged into the image; fine for photos/figures.
-                    data = doc.extract_image(xref)
-                    if not data:
-                        continue
-                    folder.mkdir(exist_ok=True)
-                    count += 1
-                    (folder / f"image-{count:03d}.{data['ext']}").write_bytes(data["image"])
-            print(f"{folder}/ ({count} images)" if count else f"{src}: no embedded images")
+def one_images(src, a):
+    with pymupdf.open(src) as doc:
+        folder = unique(Path(src).with_name(f"{Path(src).stem}_images"))
+        seen, count = set(), 0
+        for page in doc:
+            for img in page.get_images(full=True):
+                xref = img[0]
+                if xref in seen:
+                    continue
+                seen.add(xref)
+                # shortcut: transparency masks are saved as-is, not merged into the image; fine for photos/figures.
+                data = doc.extract_image(xref)
+                if not data:
+                    continue
+                folder.mkdir(exist_ok=True)
+                count += 1
+                (folder / f"image-{count:03d}.{data['ext']}").write_bytes(data["image"])
+    return f"{folder}/ ({count} images)" if count else f"{src}: no embedded images"
 
 
-def cmd_ocr(a):
+def one_ocr(src, a):
     if not shutil.which("ocrmypdf"):
         raise SystemExit("error: ocrmypdf not installed. Run: sudo apt install ocrmypdf")
-    for src in a.inputs:
-        dst = out_path(src, "_ocr", ".pdf", a.output if len(a.inputs) == 1 else None)
-        r = subprocess.run(["ocrmypdf", "--skip-text", "-l", a.lang, str(src), str(dst)],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            raise SystemExit(f"error: ocrmypdf failed on {src}: {r.stderr.strip().splitlines()[-1]}")
-        print(f"{dst} (searchable)")
+    dst = out_path(src, "_ocr", ".pdf", explicit_out(a), a.overwrite)
+    cores = str(max(1, (os.cpu_count() or 1) // len(a.inputs)))  # split cores between files running at once
+    r = subprocess.run(["ocrmypdf", "--skip-text", "--jobs", cores, "-l", a.lang, str(src), str(dst)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"error: ocrmypdf failed on {src}: {(r.stderr.strip().splitlines() or ['unknown error'])[-1]}")
+    return f"{dst} (searchable)"
 
 
 def main(argv=None):
-    global OVERWRITE
     ap = argparse.ArgumentParser(prog="pdftool", description=__doc__.splitlines()[0])
-    sub =ap.add_subparsers(dest="cmd", required=True, metavar="command")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
 
-    def add(name, fn, help, many=False, output=True):
+    def add(name, fn, help, many=False, output=True, per_file=False):
         p = sub.add_parser(name, help=help, description=help)
         if many:
             p.add_argument("inputs", nargs="+", type=Path)
@@ -232,7 +254,7 @@ def main(argv=None):
         if output:
             p.add_argument("-o", "--output", type=Path, help="output file (default: next to input)")
             p.add_argument("-y", "--overwrite", action="store_true", help="allow -o to replace an existing file")
-        p.set_defaults(fn=fn, overwrite=False)
+        p.set_defaults(fn=fn, overwrite=False, output=None, per_file=per_file)
         return p
 
     p = add("merge", cmd_merge, "combine PDFs, images and office files into one PDF", many=True)
@@ -248,25 +270,26 @@ def main(argv=None):
     p = add("rotate", cmd_rotate, "rotate pages clockwise")
     p.add_argument("degrees", type=int, help="90, 180 or 270 (negative for counter-clockwise)")
     p.add_argument("-p", "--pages", help="pages to rotate (default: all)")
-    p = add("compress", cmd_compress, "shrink file size with Ghostscript", many=True)
+    p = add("compress", one_compress, "shrink file size with Ghostscript", many=True, per_file=True)
     p.add_argument("--level", choices=["screen", "ebook", "printer"], default="ebook",
                    help="screen=72dpi smallest, ebook=150dpi (default), printer=300dpi")
-    add("topdf", cmd_topdf, "convert slides, docs or images to PDF (one PDF each)", many=True)
-    p = add("toimages", cmd_toimages, "render pages to images, into <name>_pages/", many=True, output=False)
+    add("topdf", one_topdf, "convert slides, docs or images to PDF (one PDF each)", many=True, per_file=True)
+    p = add("toimages", one_toimages, "render pages to images, into <name>_pages/", many=True, output=False, per_file=True)
     p.add_argument("--dpi", type=int, default=150)
     p.add_argument("-f", "--format", choices=["png", "jpg"], default="png")
     p.add_argument("-p", "--pages", help="only these pages, e.g. 1-3")
-    add("text", cmd_text, "extract all text to <name>.txt", many=True, output=False)
-    add("images", cmd_images, "extract embedded images into <name>_images/", many=True, output=False)
-    p = add("ocr", cmd_ocr, "make scanned PDFs searchable (needs ocrmypdf)", many=True)
+    add("text", one_text, "extract all text to <name>.txt", many=True, output=False, per_file=True)
+    add("images", one_images, "extract embedded images into <name>_images/", many=True, output=False, per_file=True)
+    p = add("ocr", one_ocr, "make scanned PDFs searchable (needs ocrmypdf)", many=True, per_file=True)
     p.add_argument("-l", "--lang", default="eng", help="tesseract language code(s), e.g. eng+spa")
 
     a = ap.parse_args(argv)
-    OVERWRITE = a.overwrite
     inputs = a.inputs if hasattr(a, "inputs") else [a.input]
     for f in inputs:
         if not f.is_file():
             raise SystemExit(f"error: {f} not found")
+    if a.per_file:
+        return each(a.fn, a)
     a.fn(a)
     return 0
 
