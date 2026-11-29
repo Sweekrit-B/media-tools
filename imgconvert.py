@@ -1,0 +1,101 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["pillow>=11.2", "pillow-heif>=0.18"]
+# ///
+"""Convert images between HEIC, JPG, PNG, WebP, AVIF, TIFF, BMP and GIF.
+
+Usage:
+  imgconvert IMG_1234.HEIC -f jpg            -> IMG_1234.jpg
+  imgconvert ~/Pictures/iphone -f jpg -o out/ -> every image in folder, into out/
+  imgconvert logo.png -f webp -q 80
+"""
+import argparse
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
+
+register_heif_opener()
+
+FORMATS = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP", "heic": "HEIF",
+           "avif": "AVIF", "tiff": "TIFF", "bmp": "BMP", "gif": "GIF"}
+NO_ALPHA = {"jpg", "bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".avif",
+              ".tif", ".tiff", ".bmp", ".gif"}
+
+
+def collect(paths):
+    for p in map(Path, paths):
+        if p.is_dir():
+            yield from sorted(f for f in p.iterdir() if f.suffix.lower() in IMAGE_EXTS)
+        elif p.is_file():
+            yield p
+        else:
+            print(f"skip: {p} not found", file=sys.stderr)
+
+
+def convert_one(src, dst, fmt, quality):
+    # shortcut: multi-frame inputs (animated GIF, HEIC bursts) keep only the first frame.
+    with Image.open(src) as im:
+        icc = im.info.get("icc_profile")
+        exif = im.getexif()
+        im = ImageOps.exif_transpose(im)  # bake in rotation so viewers that ignore EXIF still show it upright
+        exif.pop(0x0112, None)  # orientation tag is now applied
+        if fmt in NO_ALPHA and im.mode in ("RGBA", "LA", "PA", "P"):
+            im = im.convert("RGBA")
+            bg = Image.new("RGB", im.size, "white")
+            bg.paste(im, mask=im.getchannel("A"))
+            im = bg
+        elif fmt in NO_ALPHA and im.mode != "RGB":
+            im = im.convert("RGB")
+        elif im.mode not in ("RGB", "RGBA", "L", "LA", "P", "I;16"):
+            im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
+        kwargs = {"quality": quality} if fmt in {"jpg", "webp", "heic", "avif"} else {}
+        if icc:
+            kwargs["icc_profile"] = icc
+        if exif and fmt != "gif":
+            kwargs["exif"] = exif.tobytes()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        im.save(dst, FORMATS[fmt], **kwargs)
+        return im.size
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Convert images between formats.")
+    ap.add_argument("inputs", nargs="+", help="image files and/or folders")
+    ap.add_argument("-f", "--format", required=True, choices=FORMATS, help="output format")
+    ap.add_argument("-o", "--output", type=Path,
+                    help="output file (single input) or folder (default: next to input)")
+    ap.add_argument("-q", "--quality", type=int, default=92, help="jpg/webp/heic/avif quality (default 92)")
+    ap.add_argument("-y", "--overwrite", action="store_true", help="replace existing output files")
+    a = ap.parse_args(argv)
+
+    files = list(collect(a.inputs))
+    if not files:
+        sys.exit("error: no images found")
+    single_file_out = a.output and len(files) == 1 and a.output.suffix
+
+    failed = 0
+    for i, src in enumerate(files, 1):
+        dst = a.output if single_file_out else (a.output or src.parent) / f"{src.stem}.{a.format}"
+        tag = f"[{i}/{len(files)}]"
+        if dst.resolve() == src.resolve():
+            print(f"{tag} skip {src}: already {a.format}", file=sys.stderr)
+            continue
+        if dst.exists() and not a.overwrite:
+            print(f"{tag} skip {src}: {dst} exists (use -y to replace)", file=sys.stderr)
+            failed += 1
+            continue
+        try:
+            w, h = convert_one(src, dst, a.format, a.quality)
+            print(f"{tag} {src} -> {dst} ({w}x{h})")
+        except Exception as e:
+            print(f"{tag} FAIL {src}: {e}", file=sys.stderr)
+            failed += 1
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
